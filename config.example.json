@@ -1,0 +1,50 @@
+{
+  "enable": true,
+  "selfId": 100000002,
+  "ownerId": 100000001,
+  "wsUrl": "ws://127.0.0.1:3001",
+  "httpUrl": "http://127.0.0.1:3000",
+  "token": "YOUR_ONEBOT_TOKEN",
+  "whitelistGroups": [
+    200000001,
+    200000002
+  ],
+  "aiBotIds": [],
+  "names": [
+    "大肥鱼",
+    "肥鱼"
+  ],
+  "keywords": [
+    "大肥鱼"
+  ],
+  "groupProbability": 0,
+  "replyToOwnerInGroup": true,
+  "privateAllowList": [],
+  "quietHours": null,
+  "unsolicitedQuietHours": {
+    "start": "23:00",
+    "end": "08:30"
+  },
+  "rateLimitPerMinute": 8,
+  "batchWindowMs": 4000,
+  "contextDir": "./data/qq-context",
+  "maxTokens": 1024,
+  "thinking": true,
+  "modelTimeoutMs": 35000,
+  "maxAutoReplies": 2,
+  "minReplyIntervalMs": 20000,
+  "voicePolicy": {
+    "enabled": true,
+    "privateChance": 0.35,
+    "groupChance": 0.05,
+    "minGapMs": 180000,
+    "maxChars": 80
+  },
+  "vision": {
+    "enabled": true,
+    "baseUrl": "http://127.0.0.1:7863/v1",
+    "apiKey": "sk-YOUR_VISION_API_KEY",
+    "model": "your-vision-model",
+    "fallbackModel": "your-fallback-model"
+  }
+}

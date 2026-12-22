@@ -1,0 +1,14 @@
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+/* The window is the product: no rubber-band scroll on the shell itself. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}

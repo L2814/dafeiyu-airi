@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>大肥鱼小姐 · 3D 体素陪伴小屋</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="room-app">
+    <div id="room-stage" aria-label="大肥鱼小姐 3D 体素陪伴小屋画布"></div>
+
+    <!-- Top-left status & live activity pill -->
+    <header class="hud-panel hud-top-left">
+      <div class="brand-row">
+        <span class="status-dot" id="live-dot"></span>
+        <span class="brand-title">大肥鱼小姐的小屋</span>
+        <span class="phase-chip" id="resident-phase-badge">正在漫步</span>
+      </div>
+      <div class="status-subline" id="live-subline">正在连接 AIRI 实时状态…</div>
+    </header>
+
+    <!-- Top-right quick environment controls -->
+    <div class="hud-panel hud-top-right">
+      <div class="control-group" title="小屋光线时段">
+        <button class="chip-btn is-active" data-light="auto">自动</button>
+        <button class="chip-btn" data-light="day">昼</button>
+        <button class="chip-btn" data-light="dawn">晨</button>
+        <button class="chip-btn" data-light="dusk">暮</button>
+        <button class="chip-btn" data-light="night">夜</button>
+      </div>
+      <div class="control-divider"></div>
+      <div class="control-group" title="庭院天气">
+        <button class="chip-btn is-active" data-weather="clear">晴</button>
+        <button class="chip-btn" data-weather="rain">雨</button>
+        <button class="chip-btn" data-weather="snow">雪</button>
+      </div>
+      <div class="control-divider"></div>
+      <button class="chip-btn" id="btn-work-mode" title="切换她在书桌忙碌还是屋内散步">🪑 去书桌</button>
+      <button class="chip-btn" id="btn-drawer-toggle" title="展开/收起侧边信息与装修面板">⚙ 小屋面板</button>
+    </div>
+
+    <!-- Speech bubble when clicking resident or triggering greeting -->
+    <div class="speech-bubble" id="speech-bubble" hidden>
+      <div class="speech-speaker">大肥鱼小姐</div>
+      <div class="speech-text" id="speech-text"></div>
+    </div>
+
+    <!-- Collapsible Right Side Drawer (Live logs + Outfit + Renovation) -->
+    <aside class="hud-panel side-drawer" id="side-drawer" hidden>
+      <div class="drawer-header">
+        <div>
+          <h2 id="drawer-title">小屋近况与装扮</h2>
+          <p class="drawer-subtitle" id="drawer-subtitle">点选 3D 家具或下方站点可切换视角</p>
+        </div>
+        <button class="icon-close" id="btn-drawer-close" aria-label="关闭面板">✕</button>
+      </div>
+
+      <div class="drawer-tabs">
+        <button class="tab-btn is-active" data-tab="status">实时动态</button>
+        <button class="tab-btn" data-tab="wardrobe">小人装扮</button>
+        <button class="tab-btn" data-tab="decor">小屋装修</button>
+      </div>
+
+      <!-- Tab 1: Live AIRI Status (QQ + Stardew + Clock) -->
+      <section class="drawer-body" data-panel="status">
+        <div class="info-card">
+          <div class="info-label">当前行踪与活动</div>
+          <div class="info-value" id="card-presence">小屋休息中</div>
+          <div class="info-meta" id="card-presence-meta">本地时钟同步中</div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-label">星露谷进度</div>
+          <div class="info-value" id="card-stardew">待机中</div>
+          <div class="info-meta" id="card-stardew-meta">暂未读取到星露谷执勤记录</div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-label">近期 QQ 对话备忘</div>
+          <ul class="qq-feed" id="card-qq-feed">
+            <li class="qq-empty">暂无最近对话记录</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Tab 2: Character Outfit & Appearance -->
+      <section class="drawer-body" data-panel="wardrobe" hidden>
+        <div class="field-label">快捷形象预设</div>
+        <div class="preset-grid" id="outfit-presets"></div>
+
+        <div class="field-label">发型与配饰</div>
+        <div class="pill-row" id="hair-options">
+          <button class="chip-btn" data-hair="long">长发</button>
+          <button class="chip-btn" data-hair="medium">齐肩</button>
+          <button class="chip-btn" data-hair="short">短发</button>
+          <button class="chip-btn" data-glasses="toggle">黑框眼镜</button>
+        </div>
+
+        <div class="field-label">身高比例</div>
+        <div class="slider-row">
+          <input type="range" id="height-slider" min="0.88" max="1.08" step="0.02" value="1.0" />
+          <span id="height-value">1.00×</span>
+        </div>
+      </section>
+
+      <!-- Tab 3: House Style & Furniture Layout Editor -->
+      <section class="drawer-body" data-panel="decor" hidden>
+        <div class="field-label">小屋建筑风格</div>
+        <div class="preset-grid" id="house-style-grid"></div>
+
+        <div class="field-label">家具摆放</div>
+        <div class="pill-row">
+          <button class="chip-btn" id="btn-edit-layout">开始拖拽家具</button>
+          <button class="chip-btn" id="btn-undo-layout" disabled>撤销一步</button>
+          <button class="chip-btn" id="btn-reset-layout" disabled>恢复默认</button>
+        </div>
+        <p class="hint-text" id="layout-hint">提示：拖拽旋转视角、滚轮缩放；打开「开始拖拽家具」后可在地面/墙面移动陈设。</p>
+      </section>
+    </aside>
+
+    <!-- Bottom Station Dock -->
+    <nav class="hud-panel dock-bar" aria-label="视角与家具导航">
+      <button class="dock-btn is-active" data-focus="overview">🏠 全景</button>
+      <button class="dock-btn" data-action="resident">🐟 看小肥鱼</button>
+      <button class="dock-btn" data-focus="desk">💻 书桌日记</button>
+      <button class="dock-btn" data-focus="shelf">📚 故事书架</button>
+      <button class="dock-btn" data-focus="wardrobe">👗 衣柜换装</button>
+      <button class="dock-btn" data-focus="bed">🛏️ 床畔</button>
+      <button class="dock-btn" data-focus="radio">📻 见闻电台</button>
+      <button class="dock-btn" data-focus="garden">🌿 花架庭院</button>
+      <button class="dock-btn" data-action="door">🚪 开关门</button>
+      <button class="dock-btn" data-action="tour">🎥 巡游</button>
+    </nav>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

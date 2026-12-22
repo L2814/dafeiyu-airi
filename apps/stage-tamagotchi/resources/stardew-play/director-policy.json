@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "tieBreakThreshold": 0.10,
+  "stallPolicy": {
+    "maxStalledDays": 3,
+    "stallPenalty": 0.45,
+    "prereqBoost": 1.5,
+    "failurePenaltyStep": 0.25,
+    "maxFailurePenalty": 0.75
+  },
+  "timeSlots": {
+    "early_morning": {
+      "startHour": 6,
+      "endHour": 9,
+      "boosts": {
+        "MORNING_CHORES": 1.6,
+        "SHIP_AND_TIDY": 1.4,
+        "SMELT_CYCLE": 1.25,
+        "CRAFT_SCARECROW": 1.2
+      }
+    },
+    "shop_window": {
+      "startHour": 9,
+      "endHour": 16,
+      "boosts": {
+        "BUY_MILK_PAIL": 1.7,
+        "BUY_HAY": 1.65,
+        "UPGRADE_PICKAXE": 1.5,
+        "UPGRADE_WATERING_CAN": 1.35,
+        "BUILD_SILO": 1.4,
+        "BUY_SEASON_SEEDS": 1.4,
+        "CRACK_GEODES": 1.25
+      }
+    },
+    "afternoon_evening": {
+      "startHour": 16,
+      "endHour": 22,
+      "boosts": {
+        "QUALITY_SPRINKLER_GRID": 1.45,
+        "CLEAR_FARM_ZONE": 1.35,
+        "MINE_IRON_40": 1.35,
+        "MINE_GOLD_80": 1.35,
+        "FORAGE_AND_CC": 1.25,
+        "FISH_FOR_GOLD": 1.2,
+        "REARRANGE_MACHINES": 1.15,
+        "PAVE_MAIN_PATH": 1.1
+      }
+    },
+    "night_settle": {
+      "startHour": 22,
+      "endHour": 26,
+      "boosts": {
+        "END_DAY_SLEEP": 3.0,
+        "SHIP_AND_TIDY": 1.5
+      }
+    }
+  },
+  "seasonMultipliers": {
+    "春": {
+      "BUY_SEASON_SEEDS": 1.4,
+      "CRAFT_SCARECROW": 1.35,
+      "CLEAR_FARM_ZONE": 1.25,
+      "QUALITY_SPRINKLER_GRID": 1.2,
+      "FISH_FOR_GOLD": 1.15
+    },
+    "夏": {
+      "BUY_SEASON_SEEDS": 1.35,
+      "QUALITY_SPRINKLER_GRID": 1.4,
+      "MINE_GOLD_80": 1.25,
+      "UPGRADE_PICKAXE": 1.2
+    },
+    "秋": {
+      "BUY_SEASON_SEEDS": 1.3,
+      "QUALITY_SPRINKLER_GRID": 1.3,
+      "FORAGE_AND_CC": 1.25
+    },
+    "冬": {
+      "BUY_SEASON_SEEDS": 0.0,
+      "CRAFT_SCARECROW": 0.0,
+      "MINE_IRON_40": 1.5,
+      "MINE_GOLD_80": 1.5,
+      "UPGRADE_PICKAXE": 1.45,
+      "UPGRADE_WATERING_CAN": 1.4,
+      "FISH_FOR_GOLD": 1.3,
+      "REARRANGE_MACHINES": 1.3
+    }
+  },
+  "goalWeights": {
+    "MORNING_CHORES": 95,
+    "SHIP_AND_TIDY": 88,
+    "BUY_MILK_PAIL": 92,
+    "BUY_HAY": 86,
+    "CRAFT_SCARECROW": 84,
+    "BUY_SEASON_SEEDS": 76,
+    "UPGRADE_PICKAXE": 82,
+    "QUALITY_SPRINKLER_GRID": 80,
+    "BUILD_SILO": 75,
+    "CLEAR_FARM_ZONE": 72,
+    "SMELT_CYCLE": 70,
+    "MINE_IRON_40": 68,
+    "MINE_GOLD_80": 66,
+    "FORAGE_AND_CC": 64,
+    "UPGRADE_WATERING_CAN": 62,
+    "REARRANGE_MACHINES": 58,
+    "PAVE_MAIN_PATH": 52,
+    "CRACK_GEODES": 50,
+    "FISH_FOR_GOLD": 56,
+    "SOCIAL_FESTIVAL_GIFT": 54,
+    "BUILD_PLOT_CROP": 74,
+    "END_DAY_SLEEP": 40
+  }
+}

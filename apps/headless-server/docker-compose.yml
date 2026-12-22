@@ -1,0 +1,30 @@
+services:
+  airi-headless:
+    build:
+      context: ../..
+      dockerfile: apps/headless-server/Dockerfile
+      args:
+        # 设为 0 可构建仅含内置纯 JS Tool-Calling 内核的极简镜像 (~120MB)
+        INSTALL_OPENCODE_SDK: "1"
+        # 默认剔除构建期下载的专有 Live2D Core；运行时通过对话一句话触发自举安装进 /data/runtime-assets/
+        STRIP_LIVE2D_CORE: "${STRIP_LIVE2D_CORE:-1}"
+    container_name: airi-headless
+    restart: unless-stopped
+    ports:
+      - "${AIRI_PORT:-18800}:18800"
+    environment:
+      AIRI_HOST: "0.0.0.0"
+      AIRI_PORT: "18800"
+      AIRI_DATA_DIR: "/data"
+      AIRI_ENGINE: "${AIRI_ENGINE:-auto}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com/v1}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      AIRI_MODEL_CHAIN: "${AIRI_MODEL_CHAIN:-deepseek-chat}"
+      AIRI_ONEBOT_HTTP_URL: "${AIRI_ONEBOT_HTTP_URL:-}"
+      AIRI_ONEBOT_TOKEN: "${AIRI_ONEBOT_TOKEN:-}"
+      AIRI_QQ_OWNER_ID: "${AIRI_QQ_OWNER_ID:-0}"
+      AIRI_QQ_SELF_ID: "${AIRI_QQ_SELF_ID:-0}"
+      AIRI_VRC_LIBRARY_URL: "${AIRI_VRC_LIBRARY_URL:-}"
+      AIRI_REMOTE_MCPS: "${AIRI_REMOTE_MCPS:-{}}"
+    volumes:
+      - ./data:/data

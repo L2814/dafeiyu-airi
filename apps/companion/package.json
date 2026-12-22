@@ -1,0 +1,30 @@
+{
+  "name": "@proj-airi/companion",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenCode-based AI companion, independent of the AIRI desktop shell",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview"
+  },
+  "dependencies": {
+    "@moeru/eventa": "catalog:",
+    "@proj-airi/stage-shared": "workspace:^",
+    "@proj-airi/stage-ui-live2d": "workspace:^",
+    "@proj-airi/ui": "workspace:^",
+    "pinia": "catalog:",
+    "vue": "catalog:"
+  },
+  "devDependencies": {
+    "@proj-airi/unplugin-live2d-sdk": "catalog:",
+    "@vitejs/plugin-vue": "catalog:",
+    "electron": "catalog:",
+    "electron-vite": "catalog:",
+    "typescript": "catalog:",
+    "unocss": "catalog:",
+    "vite": "catalog:"
+  }
+}

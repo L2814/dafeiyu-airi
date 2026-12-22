@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>大肥鱼小姐 · DaFeiYu AIRI — 住在桌面与 QQ 里的多模态虚拟伴侣</title>
+  <meta name="description" content="基于 moeru-ai/airi 深度定制的本地桌面与 QQ 原生多模态 AI 伴侣：三轨群友大脑、实时 Live2D 与 3D 窗外互动架构、连续语音通话、星露谷游戏 Agent 与本地持久化向量记忆。" />
+  <link rel="icon" type="image/png" href="./assets/avatar.png" />
+  <style>
+    :root {
+      --bg-top: #eaf6ff;
+      --bg-mid: #f4faff;
+      --bg-bot: #e3f2fd;
+      --surface: rgba(255, 255, 255, 0.78);
+      --surface-strong: rgba(255, 255, 255, 0.92);
+      --border: rgba(56, 152, 236, 0.18);
+      --border-strong: rgba(56, 152, 236, 0.34);
+      --primary: #1a88e5;
+      --primary-deep: #0f5da8;
+      --accent: #38bdf8;
+      --teal: #0ea5a4;
+      --ink: #0f2942;
+      --ink-soft: #43617d;
+      --ink-muted: #6c88a3;
+      --shadow: 0 18px 45px rgba(21, 101, 192, 0.09);
+      --shadow-sm: 0 8px 24px rgba(21, 101, 192, 0.07);
+      --radius: 22px;
+      --radius-sm: 14px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 12% 8%, rgba(56, 189, 248, 0.24), transparent 36%),
+        radial-gradient(circle at 88% 12%, rgba(26, 136, 229, 0.18), transparent 34%),
+        radial-gradient(circle at 75% 88%, rgba(14, 165, 164, 0.14), transparent 40%),
+        linear-gradient(180deg, var(--bg-top) 0%, var(--bg-mid) 52%, var(--bg-bot) 100%);
+      min-height: 100vh;
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+
+    /* Subtle floating ocean bubbles */
+    .bubble {
+      position: fixed;
+      border-radius: 50%;
+      background: radial-gradient(circle at 30% 30%, rgba(255,255,255,0.85), rgba(56,189,248,0.12));
+      border: 1px solid rgba(255,255,255,0.55);
+      pointer-events: none;
+      z-index: 0;
+      animation: floatUp 16s ease-in-out infinite;
+    }
+    .b1 { width: 88px; height: 88px; left: 4%; top: 18%; animation-delay: 0s; }
+    .b2 { width: 46px; height: 46px; left: 91%; top: 26%; animation-delay: -5s; }
+    .b3 { width: 64px; height: 64px; left: 82%; top: 72%; animation-delay: -9s; }
+    .b4 { width: 38px; height: 38px; left: 10%; top: 78%; animation-delay: -3s; }
+    @keyframes floatUp {
+      0%, 100% { transform: translateY(0) scale(1); }
+      50% { transform: translateY(-20px) scale(1.04); }
+    }
+
+    .wrap {
+      position: relative;
+      z-index: 1;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Navigation */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      background: rgba(240, 249, 255, 0.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 68px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--ink);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: #fff;
+      box-shadow: 0 4px 12px rgba(26, 136, 229, 0.22);
+      object-fit: cover;
+    }
+    .brand span { font-size: 16px; }
+    .brand small {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      line-height: 1.1;
+    }
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    nav a {
+      text-decoration: none;
+      color: var(--ink-soft);
+      font-size: 14px;
+      font-weight: 600;
+      transition: color 0.18s ease;
+    }
+    nav a:hover { color: var(--primary); }
+    .nav-cta {
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, var(--primary), #29a3f5);
+      color: #fff !important;
+      box-shadow: 0 6px 18px rgba(26, 136, 229, 0.26);
+    }
+    .nav-cta:hover { transform: translateY(-1px); }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 48px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 40px;
+      align-items: center;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--surface-strong);
+      border: 1px solid var(--border-strong);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--primary-deep);
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+    .badge .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 50px);
+      line-height: 1.16;
+      letter-spacing: -0.03em;
+      font-weight: 850;
+      margin-bottom: 16px;
+    }
+    h1 .grad {
+      background: linear-gradient(125deg, #0f5da8 0%, #1a88e5 48%, #0ea5a4 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero p.lead {
+      font-size: 16.5px;
+      color: var(--ink-soft);
+      max-width: 560px;
+      margin-bottom: 28px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 14px;
+      font-size: 14.5px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--primary-deep), var(--primary));
+      color: #fff;
+      box-shadow: 0 12px 26px rgba(26, 136, 229, 0.28);
+    }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 16px 32px rgba(26, 136, 229, 0.34); }
+    .btn-secondary {
+      background: var(--surface-strong);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    .btn-secondary:hover { transform: translateY(-2px); background: #fff; }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      font-size: 13px;
+      color: var(--ink-muted);
+      font-weight: 600;
+    }
+    .meta-strip span strong { color: var(--ink); font-weight: 800; }
+
+    /* Hero Avatar Card */
+    .mascot-card {
+      position: relative;
+      background: linear-gradient(160deg, rgba(255,255,255,0.92), rgba(219,240,255,0.72));
+      border: 1px solid rgba(255,255,255,0.95);
+      border-radius: 30px;
+      padding: 28px;
+      box-shadow: var(--shadow);
+      text-align: center;
+      backdrop-filter: blur(12px);
+    }
+    .mascot-ring {
+      width: 248px;
+      height: 248px;
+      margin: 0 auto 18px;
+      padding: 10px;
+      border-radius: 50%;
+      background: linear-gradient(145deg, #38bdf8, #ffffff, #1a88e5);
+      box-shadow: 0 14px 36px rgba(26, 136, 229, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mascot-ring img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 42%, #ffffff 42%, #dcefff 100%);
+      object-fit: cover;
+    }
+    .mascot-name { font-size: 20px; font-weight: 800; margin-bottom: 4px; }
+    .mascot-sub { font-size: 13.5px; color: var(--ink-muted); margin-bottom: 16px; }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+    .pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(26, 136, 229, 0.10);
+      color: var(--primary-deep);
+      border: 1px solid rgba(26, 136, 229, 0.18);
+    }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .sec-head {
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 32px;
+    }
+    .sec-head .kicker {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--primary);
+      margin-bottom: 8px;
+    }
+    .sec-head h2 {
+      font-size: clamp(24px, 3.2vw, 34px);
+      font-weight: 850;
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    .sec-head p { color: var(--ink-soft); font-size: 15px; }
+
+    /* Bento Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+      backdrop-filter: blur(10px);
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+    .card:hover {
+      transform: translateY(-4px);
+      box-shadow: var(--shadow);
+      border-color: var(--border-strong);
+    }
+    .icon-box {
+      width: 44px;
+      height: 44px;
+      border-radius: 13px;
+      display: grid;
+      place-items: center;
+      font-size: 21px;
+      margin-bottom: 14px;
+      background: linear-gradient(135deg, rgba(26,136,229,0.14), rgba(56,189,248,0.22));
+      border: 1px solid rgba(26,136,229,0.16);
+    }
+    .card h3 { font-size: 17.5px; font-weight: 800; margin-bottom: 8px; }
+    .card p { font-size: 14px; color: var(--ink-soft); margin-bottom: 12px; }
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tag {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 8px;
+      background: rgba(15, 41, 66, 0.055);
+      color: var(--ink-soft);
+    }
+
+    /* Architecture Panel */
+    .arch-panel {
+      background: var(--surface-strong);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 28px;
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+    }
+    .arch-panel svg { width: 100%; min-width: 720px; height: auto; display: block; }
+
+    /* Quick Start & Code */
+    .split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+    .code-card {
+      background: #0e2238;
+      color: #dbeeff;
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow-x: auto;
+    }
+    .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #7cc4ff;
+    }
+    .copy-btn {
+      border: 1px solid rgba(124, 196, 255, 0.35);
+      background: rgba(26, 136, 229, 0.22);
+      color: #e6f4ff;
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(26, 136, 229, 0.38); }
+    pre {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 12.8px;
+      line-height: 1.6;
+      white-space: pre;
+    }
+
+    /* Privacy Banner */
+    .privacy-box {
+      background: linear-gradient(135deg, rgba(255,255,255,0.9), rgba(224,242,254,0.85));
+      border: 1px solid var(--border-strong);
+      border-left: 5px solid var(--teal);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      box-shadow: var(--shadow-sm);
+    }
+    .privacy-box h3 { font-size: 17px; font-weight: 800; color: #0b5d5c; margin-bottom: 6px; }
+    .privacy-box ul { padding-left: 18px; color: var(--ink-soft); font-size: 14px; }
+    .privacy-box li { margin-bottom: 4px; }
+
+    /* Footer */
+    footer {
+      margin-top: 40px;
+      padding: 28px 0 42px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--ink-muted);
+      font-size: 13.5px;
+    }
+    footer a { color: var(--primary-deep); text-decoration: none; font-weight: 700; }
+    footer a:hover { text-decoration: underline; }
+
+    @media (max-width: 920px) {
+      .hero { grid-template-columns: 1fr; padding-top: 40px; text-align: center; }
+      .hero p.lead { margin-left: auto; margin-right: auto; }
+      .actions, .meta-strip { justify-content: center; }
+      .grid { grid-template-columns: 1fr 1fr; }
+      .split { grid-template-columns: 1fr; }
+      nav a:not(.nav-cta) { display: none; }
+    }
+    @media (max-width: 600px) {
+      .grid { grid-template-columns: 1fr; }
+      .mascot-ring { width: 204px; height: 204px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bubble b1"></div>
+  <div class="bubble b2"></div>
+  <div class="bubble b3"></div>
+  <div class="bubble b4"></div>
+
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#top">
+        <img src="./assets/avatar.png" alt="大肥鱼小姐头像" />
+        <div>
+          <span>大肥鱼小姐</span>
+          <small>DaFeiYu · AIRI Fork</small>
+        </div>
+      </a>
+      <nav>
+        <a href="#features">核心能力</a>
+        <a href="#architecture">系统架构</a>
+        <a href="#quickstart">快速开始</a>
+        <a href="#privacy">隐私边界</a>
+        <a class="nav-cta" href="https://github.com/L2814/dafeiyu-airi" target="_blank" rel="noreferrer">GitHub 仓库</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <!-- Hero -->
+    <section class="hero">
+      <div>
+        <div class="badge"><span class="dot"></span>基于 moeru-ai/airi 深度定制 · 已完成脱敏开源</div>
+        <h1>住在桌面与 QQ 里的<br /><span class="grad">大肥鱼小姐</span></h1>
+        <p class="lead">
+          一只圆滚滚、带鲸鱼尾巴的蓝毛小鲸鱼——连接 QQ 原生群聊多模态大脑、桌面 Live2D / 3D 窗外互动空间、免提连续语音通话、星露谷游戏 Agent 与本地持久化向量记忆。
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/L2814/dafeiyu-airi" target="_blank" rel="noreferrer">
+            查看源码 (GitHub) →
+          </a>
+          <a class="btn btn-secondary" href="#architecture">浏览系统架构</a>
+        </div>
+        <div class="meta-strip">
+          <span><strong>3 轨制</strong> QQ 判定/起草/审查</span>
+          <span><strong>本地优先</strong> 记忆与向量检索</span>
+          <span><strong>隐私隔离</strong> 零密钥 · 零聊天记录</span>
+        </div>
+      </div>
+
+      <div class="mascot-card">
+        <div class="mascot-ring">
+          <img src="./assets/avatar.png" alt="大肥鱼小姐 Q 版形象" />
+        </div>
+        <div class="mascot-name">AIRI · 大肥鱼小姐</div>
+        <div class="mascot-sub">元气软萌 · 懂梗会吐槽 · 本地优先伴侣系统</div>
+        <div class="pill-row">
+          <span class="pill">QQ OneBot11</span>
+          <span class="pill">Live2D / 3D Space</span>
+          <span class="pill">VAD Voice Call</span>
+          <span class="pill">ONNX Memory</span>
+          <span class="pill">Stardew Agent</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features">
+      <div class="sec-head">
+        <div class="kicker">Capabilities</div>
+        <h2>不止会聊天，而是真的「活」在你的电脑里</h2>
+        <p>面向真实日常桌面体验打磨的 6 大核心模块，全部在本地可观测、可回放、可控边界。</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <div class="icon-box">💬</div>
+          <h3>QQ 原生多模态群友大脑</h3>
+          <p>三轨制（快判要不要接话 → 按人设起草 → 自检去客服腔），支持引用溯源、防插嘴取消、图片缓存识图与自然轮换表情包。</p>
+          <div class="tags">
+            <span class="tag">OneBot11</span>
+            <span class="tag">多图识图缓存</span>
+            <span class="tag">表情包轮换</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="icon-box">🫧</div>
+          <h3>Live2D 与「屏幕即窗户」</h3>
+          <p>桌面透明叠加 + 摄像头实时视线追踪；配套 3D 窗外空间桥接协议（<code>/intent</code>、<code>/speech</code>），严格过滤群聊敏感字段。</p>
+          <div class="tags">
+            <span class="tag">Eye Tracking</span>
+            <span class="tag">WindowRoomSpace</span>
+            <span class="tag">动作回执</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="icon-box">🎙️</div>
+          <h3>免提连续语音与嘴型同步</h3>
+          <p>支持 VAD 语音检测与打断（Barge-in）、麦克风/扬声器自由切换，并将真实 TTS 音量包络以 <code>speechId + seq</code> 同步到嘴型。</p>
+          <div class="tags">
+            <span class="tag">VAD Barge-in</span>
+            <span class="tag">GPT-SoVITS / TTS</span>
+            <span class="tag">Lip Sync</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="icon-box">🧠</div>
+          <h3>长期记忆与持久化向量库</h3>
+          <p>分会话 <code>mtime+size</code> 缓存索引突破截断限制；ONNX 持久化 worker 驻留检索，支持撤销标记与会话级隐私隔离。</p>
+          <div class="tags">
+            <span class="tag">SQLite + JSONL</span>
+            <span class="tag">ONNX Serve</span>
+            <span class="tag">隐私隔离</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="icon-box">🌾</div>
+          <h3>游戏 Agent 沙盒实战</h3>
+          <p>集成《星露谷物语》FSM 技能树与干净状态视图，围绕「看清状态、算清账、少堆噪音」持续迭代真实环境决策力。</p>
+          <div class="tags">
+            <span class="tag">Stardew Play</span>
+            <span class="tag">FSM Skills</span>
+            <span class="tag">工具路由</span>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="icon-box">🛡️</div>
+          <h3>多进程解耦与安全边界</h3>
+          <p>将 <code>companion</code>（桌面壳与 QQ）、<code>headless-server</code>（大脑与记忆）及 <code>stage-tamagotchi</code> 清晰拆分，统一校验媒体白名单。</p>
+          <div class="tags">
+            <span class="tag">Electron + Vue</span>
+            <span class="tag">MCP Bridge</span>
+            <span class="tag">Strict Allowlist</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture">
+      <div class="sec-head">
+        <div class="kicker">Architecture</div>
+        <h2>清晰的双端协作与数据流</h2>
+        <p>所有聊天记录、向量索引与媒体缓存均保留在用户本机，通过受控 HTTP/IPC 接口互通。</p>
+      </div>
+      <div class="arch-panel">
+        <svg viewBox="0 0 920 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="大肥鱼小姐系统架构图">
+          <defs>
+            <linearGradient id="blueNode" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#e8f5ff"/>
+              <stop offset="100%" stop-color="#cce8ff"/>
+            </linearGradient>
+            <linearGradient id="coreNode" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1a88e5"/>
+              <stop offset="100%" stop-color="#0f5da8"/>
+            </linearGradient>
+            <linearGradient id="tealNode" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#e0f7f6"/>
+              <stop offset="100%" stop-color="#c3efed"/>
+            </linearGradient>
+            <marker id="arr" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+              <path d="M0,0 L0,6 L9,3 z" fill="#2c7ec8"/>
+            </marker>
+          </defs>
+
+          <!-- Background Lanes -->
+          <rect x="16" y="16" width="888" height="298" rx="22" fill="#f5fbff" stroke="#cce3f5" stroke-width="1.5"/>
+
+          <!-- Left Column: Inputs -->
+          <rect x="44" y="48" width="210" height="70" rx="16" fill="url(#blueNode)" stroke="#8cc3ee" stroke-width="1.5"/>
+          <text x="149" y="79" text-anchor="middle" font-size="14" font-weight="800" fill="#0f2942">QQ OneBot11</text>
+          <text x="149" y="100" text-anchor="middle" font-size="11.5" fill="#43617d">群聊 / 私聊 / 图片 / 表情 / 语音</text>
+
+          <rect x="44" y="136" width="210" height="70" rx="16" fill="url(#blueNode)" stroke="#8cc3ee" stroke-width="1.5"/>
+          <text x="149" y="167" text-anchor="middle" font-size="14" font-weight="800" fill="#0f2942">桌面交互端 (companion)</text>
+          <text x="149" y="188" text-anchor="middle" font-size="11.5" fill="#43617d">VAD 通话 · 聊天窗 · 表情管理</text>
+
+          <rect x="44" y="224" width="210" height="70" rx="16" fill="url(#blueNode)" stroke="#8cc3ee" stroke-width="1.5"/>
+          <text x="149" y="255" text-anchor="middle" font-size="14" font-weight="800" fill="#0f2942">摄像头 / 游戏桥接</text>
+          <text x="149" y="276" text-anchor="middle" font-size="11.5" fill="#43617d">视线追踪 · Stardew FSM</text>
+
+          <!-- Center Core: headless-server -->
+          <rect x="342" y="78" width="236" height="174" rx="22" fill="url(#coreNode)"/>
+          <text x="460" y="114" text-anchor="middle" font-size="16" font-weight="850" fill="#ffffff">headless-server</text>
+          <text x="460" y="137" text-anchor="middle" font-size="12" fill="#cde8ff">核心大脑 · 记忆 · 路由中心</text>
+          <rect x="364" y="152" width="192" height="28" rx="8" fill="rgba(255,255,255,0.16)"/>
+          <text x="460" y="170" text-anchor="middle" font-size="11.5" font-weight="600" fill="#eef7ff">memory-store · 分会话缓存索引</text>
+          <rect x="364" y="186" width="192" height="28" rx="8" fill="rgba(255,255,255,0.16)"/>
+          <text x="460" y="204" text-anchor="middle" font-size="11.5" font-weight="600" fill="#eef7ff">ONNX Embedding Worker (--serve)</text>
+          <rect x="364" y="220" width="192" height="22" rx="7" fill="rgba(255,255,255,0.14)"/>
+          <text x="460" y="235" text-anchor="middle" font-size="11" fill="#e1f2ff">/qq/image · /milltina/* 策略网关</text>
+
+          <!-- Right Column: Outputs & Embodiment -->
+          <rect x="666" y="48" width="210" height="70" rx="16" fill="url(#tealNode)" stroke="#7dd1ce" stroke-width="1.5"/>
+          <text x="771" y="79" text-anchor="middle" font-size="14" font-weight="800" fill="#0b4645">Live2D / 3D 窗外空间</text>
+          <text x="771" y="100" text-anchor="middle" font-size="11.5" fill="#2c6665">动作状态机 · 嘴型 · 视线跟随</text>
+
+          <rect x="666" y="136" width="210" height="70" rx="16" fill="url(#tealNode)" stroke="#7dd1ce" stroke-width="1.5"/>
+          <text x="771" y="167" text-anchor="middle" font-size="14" font-weight="800" fill="#0b4645">TTS / STT 语音管线</text>
+          <text x="771" y="188" text-anchor="middle" font-size="11.5" fill="#2c6665">分段流式合成 · Whisper 转写</text>
+
+          <rect x="666" y="224" width="210" height="70" rx="16" fill="url(#tealNode)" stroke="#7dd1ce" stroke-width="1.5"/>
+          <text x="771" y="255" text-anchor="middle" font-size="14" font-weight="800" fill="#0b4645">本地 JSONL / 媒体缓存</text>
+          <text x="771" y="276" text-anchor="middle" font-size="11.5" fill="#2c6665">自动轮转 · 哈希去重 · 零外传</text>
+
+          <!-- Arrows -->
+          <line x1="254" y1="83" x2="340" y2="128" stroke="#2c7ec8" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="254" y1="171" x2="340" y2="171" stroke="#2c7ec8" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="254" y1="259" x2="340" y2="210" stroke="#2c7ec8" stroke-width="2" marker-end="url(#arr)"/>
+
+          <line x1="578" y1="128" x2="664" y2="83" stroke="#0ea5a4" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="578" y1="171" x2="664" y2="171" stroke="#0ea5a4" stroke-width="2" marker-end="url(#arr)"/>
+          <line x1="578" y1="210" x2="664" y2="259" stroke="#0ea5a4" stroke-width="2" marker-end="url(#arr)"/>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart">
+      <div class="sec-head">
+        <div class="kicker">Quick Start</div>
+        <h2>仓库结构与本地配置示例</h2>
+        <p>所有真实 Token 与 QQ 号均已替换为占位符，克隆后按本机环境填入即可。</p>
+      </div>
+      <div class="split">
+        <div class="code-card">
+          <div class="code-head">
+            <span>目录导航 & 启动命令</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre>git clone https://github.com/L2814/dafeiyu-airi.git
+cd dafeiyu-airi
+
+# 核心定制目录
+apps/companion/           # 桌面伴侣壳、QQ 原生客户端与语音
+apps/headless-server/     # 本地大脑 HTTP 服务、记忆与向量检索
+apps/stage-tamagotchi/    # 游戏 Agent (stardew-play)、视线与 UI
+packages/pipelines-audio/ # 连续语音通话与播放队列
+docs/                     # 本介绍页 (GitHub Pages)</pre>
+        </div>
+
+        <div class="code-card">
+          <div class="code-head">
+            <span>config.example.json (脱敏模板)</span>
+            <button class="copy-btn" onclick="copyCode(this)">复制</button>
+          </div>
+          <pre>{
+  "enable": true,
+  "selfId": 100000002,
+  "ownerId": 100000001,
+  "wsUrl": "ws://127.0.0.1:3001",
+  "httpUrl": "http://127.0.0.1:3000",
+  "token": "YOUR_ONEBOT_TOKEN",
+  "whitelistGroups": [200000001, 200000002],
+  "vision": {
+    "enabled": true,
+    "baseUrl": "http://127.0.0.1:7863/v1",
+    "apiKey": "sk-YOUR_VISION_API_KEY",
+    "model": "your-vision-model"
+  }
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy -->
+    <section id="privacy">
+      <div class="privacy-box">
+        <h3>🔒 开源合规与隐私边界说明</h3>
+        <ul>
+          <li>本仓库基于开源项目 <a href="https://github.com/moeru-ai/airi" target="_blank" rel="noreferrer">moeru-ai/airi</a> 二次定制，保留原始开源协议与致谢。</li>
+          <li>发布前已执行全量脱敏扫描：<strong>不含</strong>任何真实 API Key、OneBot Token、<code>.env</code> 文件、本地聊天记录、向量库或日志快照。</li>
+          <li>仓库中出现的 QQ 号与群号均已替换为 <code>100000001</code> / <code>200000001</code> 等占位符。</li>
+          <li><strong>不包含</strong>任何付费 VRChat / BOOTH 3D 模型资产、贴图或预制体；介绍页仅使用本地自制 Q 版形象头像。</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      Made with 🫧 for <strong>大肥鱼小姐 (DaFeiYu AIRI)</strong> ·
+      <a href="https://github.com/L2814/dafeiyu-airi" target="_blank" rel="noreferrer">GitHub</a> ·
+      基于 <a href="https://github.com/moeru-ai/airi" target="_blank" rel="noreferrer">moeru-ai/airi</a>
+    </div>
+  </footer>
+
+  <script>
+    function copyCode(btn) {
+      const pre = btn.closest('.code-card').querySelector('pre');
+      if (!pre) return;
+      navigator.clipboard.writeText(pre.textContent || '').then(() => {
+        const old = btn.textContent;
+        btn.textContent = '已复制 ✓';
+        setTimeout(() => { btn.textContent = old; }, 1400);
+      });
+    }
+  </script>
+</body>
+</html>
