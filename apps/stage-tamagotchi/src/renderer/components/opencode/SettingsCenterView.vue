@@ -333,7 +333,7 @@ const qqForm = ref({
   wsUrl: 'ws://127.0.0.1:3001',
   token: '',
   selfId: '100000001',
-  ownerId: '100000004',
+  ownerId: '2814797645',
   whitelistGroupsText: '',
   observeGroupsText: '',
   privateAllowListText: '',
@@ -628,8 +628,9 @@ onMounted(() => {
 
 <template>
   <div
+    data-airi-page="settings"
     data-testid="airi-settings-center"
-    class="h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#f5f7fb] text-slate-800"
+    class="h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#f9fbfe] text-[#243b53]"
   >
     <div class="mx-auto h-full min-h-0 max-w-7xl w-full flex gap-5 px-5 py-5">
       <!-- Option 2 Left Sidebar Navigation -->
@@ -645,8 +646,8 @@ onMounted(() => {
               :class="[
                 'w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition',
                 activeSection === 'providers'
-                  ? 'border border-pink-200 bg-pink-50/90 text-pink-700 font-bold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                  ? 'border border-[#aac8f0] bg-[#eaf2fc] text-[#1d5fb8] font-bold'
+                  : 'text-slate-600 hover:bg-[#f0f5fa] hover:text-slate-900',
               ]"
               @click="activeSection = 'providers'"
             >
@@ -667,8 +668,8 @@ onMounted(() => {
               :class="[
                 'w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition',
                 activeSection === 'qq'
-                  ? 'border border-pink-200 bg-pink-50/90 text-pink-700 font-bold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                  ? 'border border-[#aac8f0] bg-[#eaf2fc] text-[#1d5fb8] font-bold'
+                  : 'text-slate-600 hover:bg-[#f0f5fa] hover:text-slate-900',
               ]"
               @click="activeSection = 'qq'"
             >
@@ -687,8 +688,8 @@ onMounted(() => {
               :class="[
                 'w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition',
                 activeSection === 'engine'
-                  ? 'border border-pink-200 bg-pink-50/90 text-pink-700 font-bold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                  ? 'border border-[#aac8f0] bg-[#eaf2fc] text-[#1d5fb8] font-bold'
+                  : 'text-slate-600 hover:bg-[#f0f5fa] hover:text-slate-900',
               ]"
               @click="activeSection = 'engine'"
             >
@@ -701,8 +702,8 @@ onMounted(() => {
               :class="[
                 'w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition',
                 activeSection === 'persona-pet'
-                  ? 'border border-pink-200 bg-pink-50/90 text-pink-700 font-bold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                  ? 'border border-[#aac8f0] bg-[#eaf2fc] text-[#1d5fb8] font-bold'
+                  : 'text-slate-600 hover:bg-[#f0f5fa] hover:text-slate-900',
               ]"
               @click="activeSection = 'persona-pet'"
             >
@@ -715,8 +716,8 @@ onMounted(() => {
               :class="[
                 'w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition',
                 activeSection === 'advanced'
-                  ? 'border border-pink-200 bg-pink-50/90 text-pink-700 font-bold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900',
+                  ? 'border border-[#aac8f0] bg-[#eaf2fc] text-[#1d5fb8] font-bold'
+                  : 'text-slate-600 hover:bg-[#f0f5fa] hover:text-slate-900',
               ]"
               @click="activeSection = 'advanced'"
             >
@@ -756,7 +757,8 @@ onMounted(() => {
                 <button
                   type="button"
                   data-testid="add-provider-btn"
-                  class="rounded-xl from-pink-500 to-sky-500 bg-gradient-to-r px-4 py-2 text-xs text-white font-bold shadow-[0_4px_12px_rgba(244,92,162,0.24)] transition hover:brightness-105"
+                  data-airi-role="primary"
+                  class="rounded-lg bg-[#1d5fb8] px-4 py-2 text-xs text-white font-semibold transition hover:bg-[#174e98] disabled:opacity-50"
                   @click="openAddWizard()"
                 >
                   ＋ 新增模型源
@@ -882,7 +884,8 @@ onMounted(() => {
                 <button
                   type="button"
                   data-testid="save-assignments-btn"
-                  class="rounded-xl from-pink-500 to-sky-500 bg-gradient-to-r px-4 py-2 text-xs text-white font-bold shadow-xs hover:brightness-105"
+                  data-airi-role="primary"
+                  class="rounded-lg bg-[#1d5fb8] px-4 py-2 text-xs text-white font-semibold transition hover:bg-[#174e98] disabled:opacity-50"
                   :disabled="providersBusy"
                   @click="void saveChannelAssignments()"
                 >
@@ -891,15 +894,15 @@ onMounted(() => {
               </div>
             </div>
 
-            <div class="space-y-2.5">
-              <div class="grid grid-cols-1 items-center gap-3 border border-slate-200/80 rounded-xl bg-[#fbfcff] px-3.5 py-2.5 md:grid-cols-[210px_1fr_1fr]">
-                <div>
+            <div class="min-w-0 space-y-2.5">
+              <div class="grid grid-cols-1 min-w-0 items-center gap-3 border border-[#d5e1f0] rounded-[10px] bg-[#fbfcff] px-3.5 py-2.5 xl:grid-cols-[minmax(170px,0.9fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                <div class="min-w-0">
                   <div class="text-xs text-slate-800 font-bold">工作舱 OpenCode 主大脑</div>
                   <div class="text-[11px] text-slate-400">代码分析 / 多子窗口总控</div>
                 </div>
                 <select
                   v-model="assignments.workspacePrimary"
-                  class="h-9 border border-slate-200 rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-sky-300"
+                  class="h-9 w-full min-w-0 max-w-full border border-[#d5e1f0] rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-[#1d5fb8]"
                 >
                   <option :value="assignments.workspacePrimary">{{ assignments.workspacePrimary }} (当前)</option>
                   <option v-for="opt in allProviderModelRefs" :key="`wp-${opt.ref}`" :value="opt.ref">
@@ -908,7 +911,7 @@ onMounted(() => {
                 </select>
                 <select
                   v-model="assignments.workspaceFallback"
-                  class="h-9 border border-slate-200 rounded-lg bg-white px-2.5 font-mono text-xs text-slate-700 outline-none focus:border-sky-300"
+                  class="h-9 w-full min-w-0 max-w-full border border-[#d5e1f0] rounded-lg bg-white px-2.5 font-mono text-xs text-slate-700 outline-none focus:border-[#1d5fb8]"
                 >
                   <option :value="assignments.workspaceFallback">{{ assignments.workspaceFallback || '无回退' }} (当前回退)</option>
                   <option v-for="opt in allProviderModelRefs" :key="`wf-${opt.ref}`" :value="opt.ref">
@@ -917,14 +920,14 @@ onMounted(() => {
                 </select>
               </div>
 
-              <div class="grid grid-cols-1 items-center gap-3 border border-slate-200/80 rounded-xl bg-[#fbfcff] px-3.5 py-2.5 md:grid-cols-[210px_1fr_1fr]">
-                <div>
+              <div class="grid grid-cols-1 min-w-0 items-center gap-3 border border-[#d5e1f0] rounded-[10px] bg-[#fbfcff] px-3.5 py-2.5 xl:grid-cols-[minmax(170px,0.9fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                <div class="min-w-0">
                   <div class="text-xs text-slate-800 font-bold">直播间 &amp; 桌宠语音对话</div>
                   <div class="text-[11px] text-slate-400">低延迟流式吐字与互动</div>
                 </div>
                 <select
                   v-model="assignments.studioPrimary"
-                  class="h-9 border border-slate-200 rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-sky-300"
+                  class="h-9 w-full min-w-0 max-w-full border border-[#d5e1f0] rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-[#1d5fb8]"
                 >
                   <option :value="assignments.studioPrimary">{{ assignments.studioPrimary }} (当前)</option>
                   <option v-for="opt in allProviderModelRefs" :key="`sp-${opt.ref}`" :value="opt.ref">
@@ -933,7 +936,7 @@ onMounted(() => {
                 </select>
                 <select
                   v-model="assignments.studioFallback"
-                  class="h-9 border border-slate-200 rounded-lg bg-white px-2.5 font-mono text-xs text-slate-700 outline-none focus:border-sky-300"
+                  class="h-9 w-full min-w-0 max-w-full border border-[#d5e1f0] rounded-lg bg-white px-2.5 font-mono text-xs text-slate-700 outline-none focus:border-[#1d5fb8]"
                 >
                   <option :value="assignments.studioFallback">{{ assignments.studioFallback || '无回退' }} (当前回退)</option>
                   <option v-for="opt in allProviderModelRefs" :key="`sf-${opt.ref}`" :value="opt.ref">
@@ -942,14 +945,14 @@ onMounted(() => {
                 </select>
               </div>
 
-              <div class="grid grid-cols-1 items-center gap-3 border border-slate-200/80 rounded-xl bg-[#fbfcff] px-3.5 py-2.5 md:grid-cols-[210px_1fr_1fr]">
-                <div>
+              <div class="grid grid-cols-1 min-w-0 items-center gap-3 border border-[#d5e1f0] rounded-[10px] bg-[#fbfcff] px-3.5 py-2.5 xl:grid-cols-[minmax(170px,0.9fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                <div class="min-w-0">
                   <div class="text-xs text-slate-800 font-bold">QQ 三轨聊天（判别 / 起草）</div>
                   <div class="text-[11px] text-slate-400">同步写入 OneBot tracks 配置</div>
                 </div>
                 <select
                   v-model="assignments.qqJudge"
-                  class="h-9 border border-slate-200 rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-sky-300"
+                  class="h-9 w-full min-w-0 max-w-full border border-[#d5e1f0] rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-[#1d5fb8]"
                 >
                   <option :value="assignments.qqJudge">判别轨：{{ assignments.qqJudge }}</option>
                   <option v-for="opt in allProviderModelRefs" :key="`qj-${opt.ref}`" :value="opt.bareModel">
@@ -958,7 +961,7 @@ onMounted(() => {
                 </select>
                 <select
                   v-model="assignments.qqDraft"
-                  class="h-9 border border-slate-200 rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-sky-300"
+                  class="h-9 w-full min-w-0 max-w-full border border-[#d5e1f0] rounded-lg bg-white px-2.5 font-mono text-xs text-slate-800 outline-none focus:border-[#1d5fb8]"
                 >
                   <option :value="assignments.qqDraft">起草轨：{{ assignments.qqDraft }}</option>
                   <option v-for="opt in allProviderModelRefs" :key="`qd-${opt.ref}`" :value="opt.bareModel">
@@ -1068,7 +1071,7 @@ onMounted(() => {
             <div class="mt-3.5 grid grid-cols-1 gap-3 border border-slate-100 rounded-2xl bg-[#fbfcff] p-4 text-xs md:grid-cols-2">
               <label class="flex flex-col gap-1">
                 <span class="text-slate-600 font-bold">群聊白名单（whitelistGroups · 逗号/换行分隔群号）</span>
-                <input v-model="qqForm.whitelistGroupsText" type="text" class="h-9 border border-slate-200 rounded-xl bg-white px-3 font-mono outline-none focus:border-sky-300" placeholder="200000002, 200000008">
+                <input v-model="qqForm.whitelistGroupsText" type="text" class="h-9 border border-slate-200 rounded-xl bg-white px-3 font-mono outline-none focus:border-sky-300" placeholder="200000002, 942819536">
               </label>
               <label class="flex flex-col gap-1">
                 <span class="text-slate-600 font-bold">只看不插嘴群（observeGroups · 仅 @ 时回复）</span>

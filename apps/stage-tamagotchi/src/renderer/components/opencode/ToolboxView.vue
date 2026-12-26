@@ -4,6 +4,7 @@ import type { BrainMemoryItem } from '../../utils/brainClient'
 import { errorMessageFrom } from '@moeru/std'
 import { useElectronEventaInvoke } from '@proj-airi/electron-vueuse'
 import { useAiriCardStore } from '@proj-airi/stage-ui/stores/modules/airi-card'
+import { useLocalStorage } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref } from 'vue'
 
@@ -19,12 +20,25 @@ import {
 } from '../../../shared/eventa'
 import { brainApi, setBrainBase } from '../../utils/brainClient'
 
+const emit = defineEmits<{
+  openSettingsTab: []
+}>()
+
 const cardStore = useAiriCardStore()
 const { cards, activeCardId } = storeToRefs(cardStore)
 
 const openSettings = useElectronEventaInvoke(electronOpenSettings)
 const openInlay = useElectronEventaInvoke(electronOpenInlay)
 const openEditor = useElectronEventaInvoke(electronOpenEditor)
+
+// P1 native collapsible panels (persisted; keeps Settings as single authoritative config hub)
+const showLegacyRuntime = useLocalStorage('airi.toolbox.legacyRuntimeOpen', false)
+const showQuickLinks = useLocalStorage('airi.toolbox.quickLinksOpen', false)
+
+type MemoryScopeFilter = 'all' | 'manual' | 'desktop' | 'group' | 'image'
+const memScopeFilter = ref<MemoryScopeFilter>('all')
+const memVisibleLimit = ref(20)
+const expandedMemoryId = ref<string | null>(null)
 
 const memQuery = ref('')
 const memories = ref<BrainMemoryItem[]>([])
@@ -34,6 +48,37 @@ const newMemDesc = ref('')
 const newMemBody = ref('')
 const memNotice = ref<string>()
 const showWholeHome = ref(false)
+
+function classifyMemoryScope(m: BrainMemoryItem): Exclude<MemoryScopeFilter, 'all'> {
+  const src = String(m.source || '').toLowerCase()
+  const desc = String(m.description || '')
+  if (desc.startsWith('[图片内容]') || src.includes('image') || src.includes('sticker'))
+    return 'image'
+  if (src.includes('group') || src.includes('群'))
+    return 'group'
+  if (src.includes('manual') || src.includes('user') || src.includes('手动'))
+    return 'manual'
+  return 'desktop'
+}
+
+function memoryScopeLabel(m: BrainMemoryItem): string {
+  const s = classifyMemoryScope(m)
+  if (s === 'image')
+    return '图片'
+  if (s === 'group')
+    return '群聊'
+  if (s === 'manual')
+    return '手动'
+  return '桌面'
+}
+
+const filteredMemories = computed(() => {
+  if (memScopeFilter.value === 'all')
+    return memories.value
+  return memories.value.filter(m => classifyMemoryScope(m) === memScopeFilter.value)
+})
+
+const visibleMemories = computed(() => filteredMemories.value.slice(0, memVisibleLimit.value))
 
 const cardList = computed(() => {
   return [...cards.value.entries()].map(([id, card]) => ({
@@ -303,11 +348,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full min-h-0 w-full flex flex-1 flex-col gap-4 overflow-y-auto from-[#FFF7FB] via-[#FFFFFF] to-[#EFF7FF] bg-gradient-to-br p-5 text-slate-800">
-    <!-- Integrated Brain & Multi-Platform Runtime Control -->
-    <section class="border border-slate-200/75 rounded-2xl bg-white/92 p-4 shadow-[0_6px_24px_rgba(148,163,184,0.08)] backdrop-blur-xl">
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
+  <div data-airi-page="toolbox" class="h-full min-h-0 w-full flex flex-1 flex-col gap-4 overflow-y-auto bg-[#f9fbfe] p-5 text-[#243b53]">
+    <!-- Integrated Brain & Multi-Platform Runtime Control (collapsed by default; Settings is single config hub) -->
+    <section class="border border-[#d5e1f0] rounded-[10px] bg-white p-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2" :class="showLegacyRuntime ? 'mb-3' : ''">
+        <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-xs text-slate-800 font-semibold">
             一体整合大脑 & 引擎运行设置
           </h3>
@@ -317,14 +362,28 @@ onMounted(() => {
           >
             {{ runtimeInfo?.ready ? `${runtimeInfo.mode === 'integrated' ? '内置一体' : runtimeInfo.mode === 'external' ? '外置兼容' : '远程 NAS'} · ${runtimeInfo.engineType}` : '连接中 / 待配置' }}
           </span>
+          <button
+            type="button"
+            class="border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-2.5 py-0.5 text-[11px] text-[#365070] transition hover:border-[#aac8f0] hover:bg-[#eaf2fc] hover:text-[#1d5fb8]"
+            @click="emit('openSettingsTab')"
+          >
+            前往设置 ›
+          </button>
+          <button
+            type="button"
+            class="border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-2.5 py-0.5 text-[11px] text-[#365070] transition hover:border-[#aac8f0] hover:bg-[#eaf2fc] hover:text-[#1d5fb8]"
+            @click="showLegacyRuntime = !showLegacyRuntime"
+          >
+            {{ showLegacyRuntime ? '收起配置 ▴' : '展开旧版配置 ▾' }}
+          </button>
         </div>
-        <div class="flex items-center gap-2">
+        <div v-if="showLegacyRuntime" class="flex items-center gap-2">
           <span class="text-[11px] text-slate-500">
             Live2D Core: {{ runtimeInfo?.live2dCoreInstalled ? '已就绪' : '未安装' }}
           </span>
           <button
             type="button"
-            class="border border-sky-200 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] text-sky-700 hover:bg-sky-100 disabled:opacity-50"
+            class="border border-[#d5e1f0] rounded-full bg-[#f0f5fa] px-2.5 py-0.5 text-[11px] text-[#1d5fb8] hover:bg-[#eaf2fc] disabled:opacity-50"
             :disabled="installingCore"
             @click="void handleBootstrapLive2dCore()"
           >
@@ -332,6 +391,8 @@ onMounted(() => {
           </button>
         </div>
       </div>
+
+      <div v-show="showLegacyRuntime">
 
       <div class="grid grid-cols-1 gap-2.5 text-xs md:grid-cols-6">
         <select
@@ -455,6 +516,7 @@ onMounted(() => {
           class="h-8 border border-slate-200 rounded-xl bg-slate-50/70 px-2.5 outline-none focus:border-sky-300"
           placeholder="主人 QQ 号 (ownerId)"
         >
+      </div>
       </div>
     </section>
 
@@ -601,24 +663,36 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- System Settings Deep Links -->
-      <section class="border border-slate-200/75 rounded-2xl bg-white/90 p-4 shadow-[0_6px_24px_rgba(148,163,184,0.08)] backdrop-blur-xl">
-        <div class="mb-3 flex items-center justify-between">
+      <!-- System Settings Deep Links (collapsed by default) -->
+      <section class="border border-[#d5e1f0] rounded-[10px] bg-white p-4">
+        <div class="flex items-center justify-between gap-2" :class="showQuickLinks ? 'mb-3' : ''">
           <h3 class="text-xs text-slate-800 font-semibold">
             系统设置直达
           </h3>
-          <button
-            class="border border-slate-200 rounded-full bg-white px-3 py-1 text-[11px] text-slate-600 hover:border-sky-300 hover:text-sky-600"
-            @click="void openSettings({ route: '/settings' })"
-          >
-            完整设置 ↗
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-2.5 py-1 text-[11px] text-[#365070] hover:bg-[#eaf2fc] hover:text-[#1d5fb8]"
+              @click="showQuickLinks = !showQuickLinks"
+            >
+              {{ showQuickLinks ? '收起 ▴' : '展开 6 个入口 ▾' }}
+            </button>
+            <button
+              class="border border-[#d5e1f0] rounded-lg bg-white px-2.5 py-1 text-[11px] text-[#365070] hover:border-[#aac8f0] hover:text-[#1d5fb8]"
+              @click="void openSettings({ route: '/settings' })"
+            >
+              完整设置 ↗
+            </button>
+          </div>
         </div>
-        <div class="grid grid-cols-2 gap-2">
+        <p v-if="!showQuickLinks" class="mt-2 text-[11.5px] text-slate-500 leading-relaxed">
+          模型源、大脑引擎、音频设备与调试工具已统一收口至「设置」，默认折叠以便给长期记忆馆留出空间。
+        </p>
+        <div v-show="showQuickLinks" class="grid grid-cols-2 gap-2">
           <button
             v-for="item in SETTINGS_LINKS"
             :key="item.route"
-            class="border border-slate-100 rounded-xl bg-slate-50/70 px-3 py-2 text-left text-[11px] text-slate-700 font-medium transition hover:border-sky-200 hover:bg-sky-50/70 hover:text-sky-700"
+            class="border border-[#e4ecf7] rounded-lg bg-[#f5f8fd] px-3 py-2 text-left text-[11px] text-slate-700 font-medium transition hover:border-[#aac8f0] hover:bg-[#eaf2fc] hover:text-[#1d5fb8]"
             @click="void openSettings({ route: item.route })"
           >
             {{ item.label }}
@@ -632,50 +706,76 @@ onMounted(() => {
       <WholeHomeWorld />
     </section>
 
-    <!-- Long-Term Memory Manager -->
-    <section class="min-h-72 flex flex-1 flex-col border border-slate-200/75 rounded-2xl bg-white/90 p-4 shadow-[0_6px_24px_rgba(148,163,184,0.08)] backdrop-blur-xl">
+    <!-- Long-Term Memory Manager (source/scope filter + pagination + single-column readability) -->
+    <section class="min-h-96 flex flex-1 flex-col border border-[#d5e1f0] rounded-[10px] bg-white p-4">
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 class="text-xs text-slate-800 font-semibold">
             长期记忆馆（共 {{ memTotal }} 条 · 与 OpenCode / QQ 同步）
           </h3>
           <p class="mt-0.5 text-[11px] text-slate-500">
-            随时检索她的长期记忆与偏好，也可手动录入新记忆条目。
+            按来源标签只读筛选（不修改原始记忆归属与权限），点击单条可展开全文。
           </p>
         </div>
-        <div class="flex items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5">
           <input
             v-model="memQuery"
             type="text"
-            class="h-8 w-52 border border-slate-200 rounded-xl bg-slate-50/70 px-3 text-xs text-slate-800 outline-none focus:border-sky-300 focus:bg-white placeholder-slate-400"
+            class="h-8 w-52 border border-[#d5e1f0] rounded-lg bg-[#f8fbff] px-3 text-xs text-slate-800 outline-none focus:border-[#1d5fb8] focus:bg-white placeholder-slate-400"
             placeholder="搜索记忆关键词…"
-            @keydown.enter.prevent="void loadMemories()"
+            @keydown.enter.prevent="memVisibleLimit = 20; void loadMemories()"
           >
           <button
-            class="h-8 border border-sky-200 rounded-xl bg-sky-50 px-3 text-xs text-sky-700 font-medium hover:bg-sky-100"
-            @click="void loadMemories()"
+            class="h-8 border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-3 text-xs text-[#1d5fb8] font-medium hover:bg-[#eaf2fc]"
+            @click="memVisibleLimit = 20; void loadMemories()"
           >
             {{ memLoading ? '检索中…' : '搜索' }}
           </button>
         </div>
       </div>
 
+      <!-- Scope Filter Tabs (read-only) -->
+      <div class="mb-2.5 flex flex-wrap items-center gap-1.5">
+        <button
+          v-for="tab in ([
+            { id: 'all', label: '全部' },
+            { id: 'manual', label: '手动录入' },
+            { id: 'desktop', label: '桌面' },
+            { id: 'group', label: '群聊（未核验）' },
+            { id: 'image', label: '图片描述' },
+          ] as const)"
+          :key="tab.id"
+          type="button"
+          class="border rounded-full px-2.5 py-0.5 text-[11px] transition"
+          :class="memScopeFilter === tab.id
+            ? 'border-[#1d5fb8] bg-[#eaf2fc] text-[#1d5fb8] font-semibold'
+            : 'border-[#d5e1f0] bg-white text-slate-600 hover:bg-[#f0f5fa]'"
+          @click="memScopeFilter = tab.id; memVisibleLimit = 20"
+        >
+          {{ tab.label }}
+        </button>
+        <span class="ml-auto text-[11px] text-slate-400">
+          当前显示 {{ visibleMemories.length }} / {{ filteredMemories.length }} 条
+        </span>
+      </div>
+
       <!-- Quick Add Memory Bar -->
-      <div class="mb-3 flex flex-wrap items-center gap-2 border border-slate-100 rounded-xl bg-slate-50/70 p-2">
+      <div class="mb-3 flex flex-wrap items-center gap-2 border border-[#e4ecf7] rounded-lg bg-[#f8fbff] p-2">
         <input
           v-model="newMemDesc"
           type="text"
-          class="h-8 min-w-48 flex-1 border border-slate-200 rounded-lg bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-sky-300 placeholder-slate-400"
+          class="h-8 min-w-48 flex-1 border border-[#d5e1f0] rounded-lg bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-[#1d5fb8] placeholder-slate-400"
           placeholder="新记忆标题（如：星露谷优先补洒水器）"
         >
         <input
           v-model="newMemBody"
           type="text"
-          class="h-8 min-w-48 flex-1 border border-slate-200 rounded-lg bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-sky-300 placeholder-slate-400"
+          class="h-8 min-w-48 flex-1 border border-[#d5e1f0] rounded-lg bg-white px-2.5 text-xs text-slate-800 outline-none focus:border-[#1d5fb8] placeholder-slate-400"
           placeholder="补充细节（可选）"
         >
         <button
-          class="h-8 rounded-lg from-pink-400 to-sky-400 bg-gradient-to-r px-3.5 text-xs text-white font-semibold disabled:opacity-40 hover:brightness-105"
+          data-airi-role="primary"
+          class="h-8 rounded-lg bg-[#1d5fb8] px-3.5 text-xs text-white font-semibold disabled:opacity-40 hover:bg-[#174e98]"
           :disabled="!newMemDesc.trim()"
           @click="void addNewMemory()"
         >
@@ -683,24 +783,43 @@ onMounted(() => {
         </button>
       </div>
 
-      <div v-if="memNotice" class="mb-2 text-[11px] text-sky-700">
+      <div v-if="memNotice" class="mb-2 text-[11px] text-[#1d5fb8]">
         {{ memNotice }}
       </div>
 
-      <div class="grid grid-cols-1 flex-1 gap-2.5 overflow-y-auto pr-1 md:grid-cols-2">
+      <div class="flex flex-1 flex-col gap-1.5 overflow-y-auto pr-1">
         <div
-          v-for="m in memories"
+          v-for="m in visibleMemories"
           :key="m.id"
-          class="border border-slate-100 rounded-xl bg-slate-50/60 p-3 text-xs"
+          class="cursor-pointer border border-[#e4ecf7] rounded-lg bg-[#fbfdff] px-3 py-2 text-xs transition hover:border-[#aac8f0] hover:bg-[#f5f9ff]"
+          @click="expandedMemoryId = expandedMemoryId === m.id ? null : m.id"
         >
           <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span class="truncate text-slate-800 font-semibold">{{ m.description }}</span>
-            <span class="shrink-0 rounded-full bg-pink-50 px-2 py-0.5 text-[9px] text-pink-600 font-medium">权重 {{ m.importance }}</span>
+            <span class="text-slate-800 font-semibold" :class="expandedMemoryId === m.id ? '' : 'line-clamp-2'">
+              {{ m.description }}
+            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <span class="border border-[#d5e1f0] rounded-full bg-[#f0f5fa] px-2 py-0.5 text-[9.5px] text-[#365070]">
+                {{ memoryScopeLabel(m) }}
+              </span>
+              <span class="border border-[#e4ecf7] rounded-full bg-white px-2 py-0.5 text-[9.5px] text-slate-500">
+                权重 {{ m.importance }}
+              </span>
+            </div>
           </div>
-          <p v-if="m.body" class="line-clamp-2 mt-1 text-[11px] text-slate-500 leading-relaxed">
+          <p v-if="m.body" class="mt-1 text-[11px] text-slate-500 leading-relaxed" :class="expandedMemoryId === m.id ? 'whitespace-pre-wrap' : 'line-clamp-2'">
             {{ m.body }}
           </p>
         </div>
+
+        <button
+          v-if="visibleMemories.length < filteredMemories.length"
+          type="button"
+          class="mt-1 self-center border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-4 py-1.5 text-[11.5px] text-[#1d5fb8] font-medium hover:bg-[#eaf2fc]"
+          @click="memVisibleLimit += 20"
+        >
+          加载更多（剩余 {{ filteredMemories.length - visibleMemories.length }} 条）
+        </button>
       </div>
     </section>
   </div>

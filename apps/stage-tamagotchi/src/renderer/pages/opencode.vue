@@ -1834,9 +1834,28 @@ onMounted(async () => {
     void refreshConductorWorkers()
   }, 10_000)
 
+  const liveStateBridge = {
+    version: '1.0.0',
+    getSnapshot: () => ({
+      activeView: activeView.value,
+      speaking: speaking.value,
+      busy: busy.value,
+      recording: recording.value,
+      voiceCallActive: voiceCall.active.value,
+      autoSpeak: autoSpeak.value,
+      phaseLabel: phaseLabel.value,
+      error: error.value || '',
+    }),
+    stopSpeech: () => stopSpeech(),
+  }
+  if (typeof window !== 'undefined')
+    (window as unknown as { __airiLiveState?: typeof liveStateBridge }).__airiLiveState = liveStateBridge
+
   onScopeDispose(() => {
     if (typeof document !== 'undefined')
       document.removeEventListener('visibilitychange', syncVisibility)
+    if (typeof window !== 'undefined' && (window as unknown as { __airiLiveState?: typeof liveStateBridge }).__airiLiveState === liveStateBridge)
+      delete (window as unknown as { __airiLiveState?: typeof liveStateBridge }).__airiLiveState
   })
 })
 
@@ -2049,7 +2068,7 @@ onScopeDispose(() => {
       <QqMessengerView v-else-if="activeView === 'qq'" />
 
       <!-- View 4: Toolbox (Cards, Original Settings, Memories, WholeHomeWorld) -->
-      <ToolboxView v-else-if="activeView === 'toolbox'" />
+      <ToolboxView v-else-if="activeView === 'toolbox'" @open-settings-tab="void switchMainView('settings')" />
 
       <!-- View 4.5: Embedded VRC Library & AI Modding Workbench -->
       <VrcLibraryView

@@ -3,7 +3,7 @@ import type { AgentOpenCodeWindowSource } from '../../../shared/eventa'
 import type { BrainDailyLedger, BrainGameMilestoneState, BrainGameStatus } from '../../utils/brainClient'
 import type { CapturedGameWindow } from './types'
 
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import { brainApi } from '../../utils/brainClient'
 
@@ -47,6 +47,7 @@ const GAME_META: Record<string, { badge: string, mission: string }> = {
 const expandedLogsGameId = ref<string | null>(null)
 const daily = ref<BrainDailyLedger | null>(null)
 const milestones = ref<Record<string, BrainGameMilestoneState>>({})
+const offlineGameCount = computed(() => props.games.filter(g => !g.online).length)
 
 function isCaptured(windowId: string): boolean {
   return props.capturedGames.some(c => c.id === windowId)
@@ -102,7 +103,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="relative h-full min-h-0 w-full flex flex-1 flex-col gap-4 overflow-y-auto bg-[#f4f7fc] px-5 py-4 text-[#16243b]">
+  <div data-airi-page="game-library" class="relative h-full min-h-0 w-full flex flex-1 flex-col gap-3 overflow-y-auto bg-[#f9fbfe] px-5 py-4 text-[#16243b]">
     <!-- Clean Header -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
@@ -130,15 +131,23 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- Shared reactive offline notice (replaces 4 repeated grey boxes) -->
+    <div
+      v-if="offlineGameCount > 0"
+      class="border border-[#d5e1f0] rounded-[9px] bg-[#f0f5fa] px-3 py-1.5 text-[12px] text-[#475569]"
+    >
+      当前 {{ offlineGameCount }} / {{ games.length }} 款托管游戏未启动 — 请先点「启动游戏」，连接后再启用自动执行器（保留独立授权边界）。
+    </div>
+
     <!-- Playable Games Grid -->
-    <div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-2.5 md:grid-cols-2">
       <article
         v-for="game in games"
         :key="game.id"
-        class="flex flex-col justify-between border rounded-2xl p-[18px] transition"
+        class="flex flex-col justify-between border rounded-[10px] transition"
         :class="game.online
-          ? 'border-[#9ec5f7] bg-white shadow-[0_6px_20px_rgba(29,95,184,0.08)]'
-          : 'border-[#e1e9f4] bg-[#fbfcfe]'"
+          ? 'border-[#9ec5f7] bg-white p-4 shadow-[0_6px_20px_rgba(29,95,184,0.08)]'
+          : 'border-[#d5e1f0] bg-white px-3.5 py-2.5'"
       >
         <div class="space-y-3">
           <div class="flex items-start justify-between gap-2">
@@ -182,12 +191,6 @@ onMounted(() => {
                 汇报实况
               </button>
             </div>
-          </div>
-          <div
-            v-else
-            class="border border-[#dde5f0] rounded-[11px] border-dashed bg-[#f5f7fb] px-3 py-3 text-[12px] text-[#7b8ea8]"
-          >
-            桥接未启动。先启动游戏后再启用自动执行器。
           </div>
 
           <!-- Inline expandable live logs when user clicks 查看实况日志 -->

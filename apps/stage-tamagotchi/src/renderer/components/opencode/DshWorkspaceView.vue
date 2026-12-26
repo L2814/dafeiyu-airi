@@ -55,6 +55,9 @@ const emit = defineEmits<{
 
 // 主人要求：历史对话收起来，主视野留给「工作窗口」；展开态与原来一致
 const historyOpen = useLocalStorage('airi.opencode.historyOpen', false)
+const rightRailOpen = useLocalStorage('airi.opencode.rightRailOpen', true)
+const showEmptySessions = useLocalStorage('airi.opencode.showEmptySessions', false)
+const expandedDshMsgIds = ref<Record<string, boolean>>({})
 const conductorOpen = ref(false)
 const showDispatchForm = ref(false)
 const expandedWorkerId = ref<string | null>(null)
@@ -65,6 +68,24 @@ const dispatchGoal = ref('')
 const dispatchScope = ref('')
 const dispatchCmd = ref('')
 const followupMap = ref<Record<string, string>>({})
+
+// Safe structured filter: only hides 0-turn sessions when NOT selected and NOT running
+const visibleSessions = computed(() => {
+  if (showEmptySessions.value)
+    return props.sessions
+  return props.sessions.filter(s => s.turns > 0 || s.id === props.sessionID || (s as { pinned?: boolean }).pinned === true)
+})
+const hiddenEmptySessionCount = computed(() => Math.max(0, props.sessions.length - visibleSessions.value.length))
+
+function toggleDshMsg(id: string | number) {
+  const k = String(id)
+  expandedDshMsgIds.value = { ...expandedDshMsgIds.value, [k]: !expandedDshMsgIds.value[k] }
+}
+
+function isDshMsgAlert(text: string): boolean {
+  const cleaned = String(text || '').replace(/\b0\s*errors?\b|无异常|未发现失败|无阻塞|已修复此前/gi, '')
+  return /\bfailed\b|失败|阻塞|\bblocked\b|\berror\b|异常|等待授权|需要确认|未通过/i.test(cleaned)
+}
 
 const workerList = computed(() => props.workers || [])
 const runningWorkerCount = computed(() => workerList.value.filter(w => w.status === 'queued' || w.status === 'running').length)
@@ -132,39 +153,48 @@ watch(
 </script>
 
 <template>
-  <div class="h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#F8FAFE] text-slate-800">
-    <!-- Left Column: OpenCode Conversation Archive (collapsible, collapsed by default) -->
+  <div data-airi-page="workspace" class="h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#f9fbfe] text-[#243b53]">
+    <!-- Left Column: OpenCode Conversation Archive (collapsible, structured empty-session filter) -->
     <aside
       class="shrink-0 overflow-hidden transition-[width] duration-200 ease-out"
-      :class="historyOpen ? 'w-64 border-r border-sky-100' : 'w-0'"
+      :class="historyOpen ? 'w-60 border-r border-[#e1e9f4]' : 'w-0'"
     >
-      <div class="h-full w-64 flex flex-col bg-white/95">
-      <div class="flex items-center justify-between border-b border-slate-100 px-3.5 py-3">
-        <span class="text-xs text-slate-800 font-semibold">历史对话归档</span>
-        <div class="flex gap-1">
+      <div class="h-full w-60 flex flex-col bg-white">
+      <div class="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#edf2f8] px-3 py-2.5">
+        <span class="text-xs text-slate-800 font-semibold">历史会话</span>
+        <div class="flex items-center gap-1">
           <button
-            class="border border-pink-200 rounded-lg bg-pink-50 px-2 py-0.5 text-[10px] text-pink-600 font-medium hover:bg-pink-100"
-            @click="emit('resetSession')"
+            type="button"
+            class="border border-[#d5e1f0] rounded-md px-1.5 py-0.5 text-[10px] transition"
+            :class="showEmptySessions ? 'bg-[#eaf2fc] text-[#1d5fb8] font-medium' : 'bg-white text-slate-500 hover:bg-[#f0f5fa]'"
+            :title="hiddenEmptySessionCount > 0 ? `已折叠 ${hiddenEmptySessionCount} 个空会话` : '切换是否显示 0 轮空会话'"
+            @click="showEmptySessions = !showEmptySessions"
           >
-            + 新会话
+            {{ showEmptySessions ? '隐空' : `空(${hiddenEmptySessionCount})` }}
           </button>
           <button
-            class="border border-slate-200 rounded-lg bg-white px-2 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+            class="border border-[#d5e1f0] rounded-md bg-[#f0f5fa] px-2 py-0.5 text-[10px] text-[#1d5fb8] font-medium hover:bg-[#eaf2fc]"
+            @click="emit('resetSession')"
+          >
+            + 新建
+          </button>
+          <button
+            class="border border-[#d5e1f0] rounded-md bg-white px-2 py-0.5 text-[10px] text-slate-600 hover:bg-[#f0f5fa]"
             @click="emit('refreshSessions')"
           >
-            刷新
+            ↻
           </button>
         </div>
       </div>
 
       <div class="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         <button
-          v-for="s in sessions"
+          v-for="s in visibleSessions"
           :key="s.id"
-          class="w-full border rounded-xl p-2.5 text-left transition"
+          class="w-full border rounded-[10px] p-2.5 text-left transition"
           :class="sessionID === s.id
-            ? 'border-sky-200 bg-gradient-to-r from-pink-50/85 to-sky-50/85 shadow-xs'
-            : 'border-transparent hover:bg-slate-50'"
+            ? 'border-[#aac8f0] bg-[#eaf2fc] text-[#193152]'
+            : 'border-transparent hover:bg-[#f5f8fd]'"
           @click="emit('switchSession', s.id)"
         >
           <div class="flex items-center justify-between gap-1 text-[11px] text-slate-800 font-semibold">
@@ -230,21 +260,32 @@ watch(
             </div>
           </div>
         </div>
-        <select
-          :value="selectedModel"
-          class="border border-slate-200 rounded-xl bg-white px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-sky-300"
-          @change="(e) => { emit('update:selectedModel', (e.target as HTMLSelectElement).value); emit('modelChange') }"
-        >
-          <option v-for="m in availableModels" :key="m" :value="m">
-            {{ m }}
-          </option>
-        </select>
+        <div class="flex items-center gap-2">
+          <select
+            :value="selectedModel"
+            class="border border-[#d5e1f0] rounded-lg bg-white px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-[#1d5fb8]"
+            @change="(e) => { emit('update:selectedModel', (e.target as HTMLSelectElement).value); emit('modelChange') }"
+          >
+            <option v-for="m in availableModels" :key="m" :value="m">
+              {{ m }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="border border-[#d5e1f0] rounded-lg px-2.5 py-1 text-[11px] transition"
+            :class="rightRailOpen ? 'bg-white text-slate-600 hover:bg-[#f0f5fa]' : 'bg-[#eaf2fc] text-[#1d5fb8] font-semibold'"
+            @click="rightRailOpen = !rightRailOpen"
+          >
+            {{ rightRailOpen ? '收起总线 ›' : '展开总线 ‹' }}
+          </button>
+        </div>
       </div>
 
-      <!-- Dual-Track Conductor Subsession Pool (Track 1 Local OpenCode / Track 2 DSH Bus) -->
+      <!-- Dual-Track Conductor Subsession Pool (calm white surface) -->
       <div
         data-testid="conductor-deck"
-        class="border-b border-sky-100 bg-gradient-to-r from-[#FFF8FC]/90 via-white/95 to-[#F4FAFF]/90 px-4 py-2.5"
+        data-airi-section="subagents"
+        class="border-b border-[#e1e9f4] bg-white px-4 py-2"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <button
@@ -566,8 +607,8 @@ watch(
       </div>
     </section>
 
-    <!-- Right Column: Watchdog + DSH Team Bus -->
-    <aside class="w-80 flex shrink-0 flex-col bg-white/95">
+    <!-- Right Column: Watchdog + DSH Team Bus (collapsible with deterministic summaries) -->
+    <aside v-show="rightRailOpen" class="w-72 flex shrink-0 flex-col bg-white">
       <div class="border-b border-slate-100 p-3.5">
         <div class="flex items-center justify-between text-xs text-slate-800 font-semibold">
           <span>90秒自动哨兵</span>
@@ -636,19 +677,28 @@ watch(
         </div>
       </div>
 
-      <div class="flex-1 overflow-y-auto p-3.5 text-[11px] space-y-2">
+      <div class="flex-1 overflow-y-auto p-3 text-[11px] space-y-2">
         <div
           v-for="m in (ops.teamMessages || [])"
           :key="m.id"
-          class="border border-slate-200/70 rounded-xl bg-slate-50/60 p-2.5"
+          class="border rounded-[10px] bg-white p-2.5 transition"
+          :class="isDshMsgAlert(m.message) ? 'border-l-[3px] border-[#d5e1f0] border-l-amber-500 bg-[#fffcf5]' : 'border-[#e1e9f4]'"
         >
           <div class="flex items-center justify-between text-[10px] text-slate-400">
-            <span class="text-slate-600 font-semibold">#{{ m.id }} {{ m.from }} → {{ m.to || 'all' }}</span>
-            <span>{{ m.ts.slice(11, 19) }}</span>
+            <span class="truncate text-slate-600 font-semibold">#{{ m.id }} {{ m.from }} → {{ m.to || 'all' }}</span>
+            <span class="shrink-0">{{ m.ts.slice(11, 19) }}</span>
           </div>
-          <p class="mt-1 whitespace-pre-wrap break-words text-slate-600">
+          <p class="mt-1 break-words text-slate-600 leading-relaxed" :class="expandedDshMsgIds[String(m.id)] ? 'whitespace-pre-wrap' : 'line-clamp-2'">
             {{ m.message }}
           </p>
+          <button
+            v-if="(m.message || '').length > 60"
+            type="button"
+            class="mt-1 text-[10.5px] text-[#1d5fb8] font-medium hover:underline"
+            @click="toggleDshMsg(m.id)"
+          >
+            {{ expandedDshMsgIds[String(m.id)] ? '收起' : '展开全文' }}
+          </button>
         </div>
       </div>
     </aside>

@@ -67,9 +67,21 @@
     return false
   }
 
-  // Single source of truth: identify tab slug AND root element on the SAME node (null if ambiguous!)
+  // Single source of truth: prefer native [data-airi-page] semantic marker first, fallback to active layer scan
   function resolveActivePage() {
     if (!location.hash.startsWith('#/opencode')) return null
+    const targetSlugs = new Set(['settings', 'toolbox', 'workspace', 'game-library', 'vrc-library'])
+    const semanticMatches = []
+    for (const el of document.querySelectorAll('.opencode-page [data-airi-page]')) {
+      const slug = el.getAttribute('data-airi-page') || ''
+      if (!targetSlugs.has(slug)) continue
+      const cs = getComputedStyle(el)
+      if (cs.visibility === 'hidden' || Number(cs.opacity) < 0.5) continue
+      const r = el.getBoundingClientRect()
+      if (r.width >= 120 && r.height >= 120) semanticMatches.push({ slug, root: el })
+    }
+    if (semanticMatches.length === 1) return semanticMatches[0]
+
     const candidates = []
     for (const layer of document.querySelectorAll('.opencode-page > div')) {
       const cs = getComputedStyle(layer)
@@ -346,6 +358,36 @@
       background-image: none !important; background-color: #f4f7fb !important; color: #94a3b8 !important;
     }
     [data-uiux02-tab="vrc-library"] .uiux02-cat-zero { opacity: 0.52; }
+    [data-uiux02-tab="vrc-library"] .uiux02-cat-zero-hidden { display: none !important; }
+    [data-uiux02-tab="vrc-library"] .uiux02-vrc-list {
+      display: flex !important;
+      flex-direction: column !important;
+      gap: 6px !important;
+    }
+    [data-uiux02-tab="vrc-library"] .uiux02-vrc-list > div {
+      flex-direction: row !important;
+      align-items: center !important;
+      gap: 12px !important;
+      padding: 6px 10px !important;
+    }
+    [data-uiux02-tab="vrc-library"] .uiux02-vrc-list > div > div:first-child {
+      width: 64px !important;
+      height: 46px !important;
+      min-height: 46px !important;
+      aspect-ratio: auto !important;
+      flex-shrink: 0 !important;
+    }
+    [data-uiux02-tab="vrc-library"] .uiux02-vrc-list > div > div:nth-child(2) {
+      margin-top: 0 !important;
+      flex-direction: row !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 12px !important;
+    }
+    [data-uiux02-tab="toolbox"] .uiux02-mem-hidden { display: none !important; }
+    [data-uiux02-tab="toolbox"] .uiux02-scope-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px;
+    }
   `
   document.head.appendChild(style)
 
@@ -486,6 +528,52 @@
         }
 
         const listRoot = innerGrid || scroll
+        // Read-only memory source filter pills (never modifies underlying memories.json)
+        let scopeBar = memCard.card.querySelector('[data-uiux02-scope-bar]')
+        if (!scopeBar) {
+          scopeBar = markInjected(document.createElement('div'))
+          scopeBar.setAttribute('data-uiux02-scope-bar', '1')
+          scopeBar.className = 'uiux02-scope-bar'
+          let activeScope = 'all'
+          const applyMemScope = () => {
+            for (const b of scopeBar.querySelectorAll('button')) {
+              b.classList.toggle('uiux02-chip-active', b.dataset.scope === activeScope)
+            }
+            for (const it of listRoot.children) {
+              if (!(it instanceof HTMLElement) || !it.classList.contains('uiux02-mem-item')) continue
+              const tx = it.textContent || ''
+              const isImg = tx.includes('[图片内容]')
+              const isGrp = tx.includes('来自 群') || tx.includes('来自群')
+              let match = true
+              if (activeScope === 'image') match = isImg
+              else if (activeScope === 'group') match = isGrp
+              else if (activeScope === 'other') match = !isImg && !isGrp
+              it.classList.toggle('uiux02-mem-hidden', !match)
+            }
+          }
+          for (const opt of [
+            { id: 'all', label: '全部' },
+            { id: 'image', label: '图片描述' },
+            { id: 'group', label: '群聊（未核验）' },
+            { id: 'other', label: '其他/桌面' },
+          ]) {
+            const b = markInjected(document.createElement('button'))
+            b.type = 'button'
+            b.className = 'uiux02-chip'
+            b.dataset.scope = opt.id
+            b.style.cssText = 'height:24px;padding:0 9px;border-radius:9999px;font-size:11px;'
+            b.textContent = opt.label
+            b.addEventListener('click', (ev) => {
+              ev.stopPropagation()
+              activeScope = opt.id
+              applyMemScope()
+            })
+            scopeBar.appendChild(b)
+          }
+          scopeBar._apply = applyMemScope
+          scroll.parentElement?.insertBefore(scopeBar, scroll)
+        }
+
         for (const item of listRoot.children) {
           if (!(item instanceof HTMLElement)) continue
           if (item.dataset.uiux02MemWired === '1') continue
@@ -505,6 +593,7 @@
             item.classList.toggle('uiux02-expanded')
           })
         }
+        if (typeof scopeBar._apply === 'function') scopeBar._apply()
       }
     }
   }
@@ -706,14 +795,64 @@
       }
     }
 
-    // Two-way sync for 0-count categories (clears .uiux02-cat-zero when count becomes > 0!)
+    // P1/P2: Grid/List mode toggle next to 同步状态
+    const syncBtn = [...root.querySelectorAll('button')].find(b => (b.textContent || '').includes('同步状态'))
+    const assetGrid = [...root.querySelectorAll('div')].find(d => {
+      const cls = typeof d.className === 'string' ? d.className : ''
+      return cls.includes('grid-cols-2') && cls.includes('lg:grid-cols-3')
+    })
+    if (syncBtn && assetGrid) {
+      let modeBtn = root.querySelector('#uiux02-vrc-mode-btn')
+      if (!modeBtn) {
+        modeBtn = markInjected(document.createElement('button'))
+        modeBtn.type = 'button'
+        modeBtn.id = 'uiux02-vrc-mode-btn'
+        modeBtn.className = 'uiux02-chip'
+        modeBtn.style.cssText = 'height:36px;border-radius:9999px;padding:0 12px;'
+        modeBtn.addEventListener('click', () => {
+          const next = !getBool('airi-uiux02/vrc-list-mode', false)
+          setBool('airi-uiux02/vrc-list-mode', next)
+          assetGrid.classList.toggle('uiux02-vrc-list', next)
+          setTextIfChanged(modeBtn, next ? '⊞ 网格' : '☰ 列表')
+          modeBtn.classList.toggle('uiux02-chip-active', next)
+        })
+        syncBtn.parentElement?.insertBefore(modeBtn, syncBtn)
+      }
+      const isList = getBool('airi-uiux02/vrc-list-mode', false)
+      assetGrid.classList.toggle('uiux02-vrc-list', isList)
+      setTextIfChanged(modeBtn, isList ? '⊞ 网格' : '☰ 列表')
+      modeBtn.classList.toggle('uiux02-chip-active', isList)
+    }
+
+    // Two-way sync for 0-count categories + "隐藏0件" toggle chip
     const sidebar = [...root.querySelectorAll('div')].find(d => (d.textContent || '').includes('全部分类') && d.getBoundingClientRect().width >= 180 && d.getBoundingClientRect().width <= 260)
     if (sidebar) {
+      let zeroBtn = sidebar.querySelector('#uiux02-vrc-zero-btn')
+      if (!zeroBtn) {
+        zeroBtn = markInjected(document.createElement('button'))
+        zeroBtn.type = 'button'
+        zeroBtn.id = 'uiux02-vrc-zero-btn'
+        zeroBtn.className = 'uiux02-chip'
+        zeroBtn.style.cssText = 'margin:4px 8px;height:22px;font-size:10.5px;align-self:flex-start;'
+        zeroBtn.addEventListener('click', () => {
+          const next = !getBool('airi-uiux02/vrc-hide-zero', false)
+          setBool('airi-uiux02/vrc-hide-zero', next)
+          apply()
+        })
+        sidebar.insertBefore(zeroBtn, sidebar.firstChild)
+      }
+      const hideZero = getBool('airi-uiux02/vrc-hide-zero', false)
+      setTextIfChanged(zeroBtn, hideZero ? '已隐藏 0 件分类' : '隐藏 0 件分类')
+      zeroBtn.classList.toggle('uiux02-chip-active', hideZero)
+
       for (const item of sidebar.querySelectorAll('button, div')) {
+        if (item.hasAttribute('data-uiux02-injected')) continue
         if (item.children.length > 4 || item.getBoundingClientRect().height >= 42) continue
         const t = (item.textContent || '').trim()
         if (/\s\d+$/.test(t)) {
-          item.classList.toggle('uiux02-cat-zero', /\s0$/.test(t))
+          const isZero = /\s0$/.test(t)
+          item.classList.toggle('uiux02-cat-zero', isZero)
+          item.classList.toggle('uiux02-cat-zero-hidden', isZero && hideZero)
         }
       }
     }

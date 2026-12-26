@@ -299,7 +299,7 @@ function onInputKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <div :class="['relative h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#f9fbfe] text-slate-800', backdropClass]">
+  <div data-airi-page="live" :class="['relative h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#f9fbfe] text-slate-800', backdropClass]">
     <!-- Cross-faded Gradient Layers on top of opaque #f9fbfe so switching to 纯白极简 never exposes transparent gap -->
     <div
       class="kawaii-sakura-layer pointer-events-none absolute inset-0 select-none transition-opacity duration-300 ease-out"

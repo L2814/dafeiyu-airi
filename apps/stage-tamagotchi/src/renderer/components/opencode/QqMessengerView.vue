@@ -463,7 +463,7 @@ function bubbleText(m: BrainQqMessage): string {
 </script>
 
 <template>
-  <div class="h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#F7FAFF] text-slate-800">
+  <div data-airi-page="qq" class="h-full min-h-0 w-full flex flex-1 overflow-hidden bg-[#F7FAFF] text-slate-800">
     <!-- Left Frosted Conversation List -->
     <aside class="w-72 flex shrink-0 flex-col border-r border-sky-100 bg-white/90">
       <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3">

@@ -102,11 +102,23 @@ const avatars = ref<VrcAvatarFacet[]>([])
 const loadingAssets = ref(false)
 const assetError = ref('')
 const mascotSpeech = ref('已接入本地库，随时挑衣服换装~')
+const mascotExpanded = ref(false)
+const hideZeroCategories = ref(false)
+const assetViewMode = ref<'grid' | 'list'>('grid')
+const assetVisibleLimit = ref(24)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const selectedDetail = ref<VrcAssetDetailResult | null>(null)
 const importingId = ref('')
 const toastMsg = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+const visibleTreeCategories = computed(() => {
+  if (!hideZeroCategories.value)
+    return flatTreeCategories.value
+  return flatTreeCategories.value.filter(entry => entry.node.count > 0 || entry.node.path === selectedDir.value)
+})
+
+const visibleAssets = computed(() => assets.value.slice(0, assetVisibleLimit.value))
 
 // Unity & Workbench state
 const unityProjects = ref<VrcUnityProject[]>([])
@@ -589,10 +601,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative h-full min-h-0 w-full flex flex-1 flex-col overflow-hidden bg-gradient-to-br from-[#FFF7FB] via-[#FFFFFF] to-[#EFF7FF] text-slate-800">
-    <!-- Top Sub-Navigation Bar (Mockup 1 & 2) -->
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-pink-100/80 bg-white/85 px-4 py-2 backdrop-blur-xl">
-      <div class="flex flex-wrap items-center gap-1.5">
+  <div data-airi-page="vrc-library" class="relative h-full min-h-0 w-full flex flex-1 flex-col overflow-hidden bg-[#f9fbfe] text-[#243b53]">
+    <!-- Top Sub-Navigation Bar (unified calm sea-blue) -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#e1e9f4] bg-white px-4 py-2">
+      <div class="flex flex-wrap items-center gap-1.5" role="tablist">
         <button
           v-for="tab in ([
             { id: 'browse', label: '素材浏览', icon: '🧸' },
@@ -604,10 +616,12 @@ onUnmounted(() => {
           ] as const)"
           :key="tab.id"
           type="button"
+          role="tab"
+          :aria-selected="subTab === tab.id"
           class="flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-medium transition"
           :class="subTab === tab.id
-            ? 'bg-gradient-to-r from-sky-400 to-sky-500 text-white shadow-xs'
-            : 'border border-slate-200/80 bg-white/90 text-slate-600 hover:border-sky-200 hover:text-slate-900'"
+            ? 'bg-[#1d5fb8] text-white'
+            : 'border border-[#d5e1f0] bg-white text-[#475569] hover:bg-[#f0f5fa] hover:text-[#1d5fb8]'"
           @click="subTab = tab.id"
         >
           <span>{{ tab.icon }}</span>
@@ -677,16 +691,31 @@ onUnmounted(() => {
             <span class="text-[11px] opacity-75">({{ treeRoot?.count ?? totalAssets }})</span>
           </button>
 
+          <div class="mb-1 flex items-center justify-between px-2 py-1 text-[10.5px] text-slate-500">
+            <span>分类目录</span>
+            <button
+              type="button"
+              class="rounded px-1.5 py-0.5 text-[10px] transition"
+              :class="hideZeroCategories ? 'bg-[#eaf2fc] text-[#1d5fb8] font-medium' : 'hover:bg-[#f0f5fa] text-slate-500'"
+              @click="hideZeroCategories = !hideZeroCategories"
+            >
+              {{ hideZeroCategories ? '已隐藏0件' : '隐藏0件' }}
+            </button>
+          </div>
+
           <button
-            v-for="entry in flatTreeCategories"
+            v-for="entry in visibleTreeCategories"
             :key="entry.node.path"
             type="button"
             class="w-full flex items-center justify-between rounded-xl px-3 py-1.5 text-left text-xs transition"
             :style="{ paddingLeft: `${12 + entry.depth * 14}px` }"
-            :class="selectedDir === entry.node.path
-              ? 'bg-gradient-to-r from-pink-50 to-sky-50 text-pink-700 font-semibold'
-              : 'text-slate-600 hover:bg-slate-50'"
-            @click="selectedDir = entry.node.path"
+            :class="[
+              selectedDir === entry.node.path
+                ? 'bg-[#eaf2fc] text-[#1d5fb8] font-semibold'
+                : 'text-slate-600 hover:bg-[#f5f8fd]',
+              entry.node.count === 0 ? 'opacity-50' : '',
+            ]"
+            @click="selectedDir = entry.node.path; assetVisibleLimit = 24"
           >
             <span class="flex min-w-0 items-center gap-2">
               <span>📂</span>
@@ -756,6 +785,15 @@ onUnmounted(() => {
 
           <button
             type="button"
+            class="h-9 border rounded-full px-3 text-xs font-medium transition"
+            :class="assetViewMode === 'list' ? 'border-[#1d5fb8] bg-[#eaf2fc] text-[#1d5fb8]' : 'border-[#d5e1f0] bg-white text-slate-600 hover:bg-[#f0f5fa]'"
+            @click="assetViewMode = assetViewMode === 'grid' ? 'list' : 'grid'"
+          >
+            {{ assetViewMode === 'grid' ? '☰ 列表' : '⊞ 网格' }}
+          </button>
+
+          <button
+            type="button"
             class="h-9 border border-white rounded-full bg-white/95 px-3.5 text-xs text-slate-700 font-medium shadow-[0_4px_16px_rgba(148,163,184,0.1)] hover:border-sky-200 hover:text-sky-700"
             @click="handleRescan()"
           >
@@ -763,8 +801,8 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <!-- Asset Cards Grid -->
-        <div class="flex-1 overflow-y-auto pb-48 pr-1">
+        <!-- Asset Cards Grid / Compact List -->
+        <div class="flex-1 overflow-y-auto pb-16 pr-1">
           <div v-if="assetError" class="mb-3 border border-amber-200 rounded-2xl bg-amber-50/90 p-4 text-xs text-amber-800">
             <div class="font-semibold">
               {{ assetError }}
@@ -797,15 +835,24 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <div v-else class="grid grid-cols-2 gap-3.5 lg:grid-cols-3 xl:grid-cols-4">
+          <div
+            v-else
+            :class="assetViewMode === 'list' ? 'flex flex-col gap-2' : 'grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-4'"
+          >
             <div
-              v-for="item in assets"
+              v-for="item in visibleAssets"
               :key="item.id"
-              class="group flex cursor-pointer flex-col overflow-hidden border border-white rounded-2xl bg-white/95 p-2.5 shadow-[0_6px_22px_rgba(148,163,184,0.12)] transition hover:border-pink-200 hover:shadow-[0_10px_28px_rgba(244,114,182,0.16)]"
+              class="group flex cursor-pointer overflow-hidden border border-[#d5e1f0] rounded-[10px] bg-white p-2.5 transition hover:border-[#8ab4ea]"
+              :class="assetViewMode === 'list' ? 'flex-row items-center gap-3' : 'flex-col'"
               @click="void openAssetModal(item)"
             >
-              <!-- Cover Artwork + Top Badges -->
-              <div class="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-gradient-to-b from-slate-50 to-slate-100/70">
+              <!-- Cover Artwork (compact when no cover, generous when cover exists) -->
+              <div
+                class="relative overflow-hidden rounded-lg bg-[#f4f7fb]"
+                :class="assetViewMode === 'list'
+                  ? 'h-12 w-16 shrink-0'
+                  : (item.coverUrl ? 'aspect-[4/3] w-full' : 'h-20 w-full')"
+              >
                 <img
                   v-if="item.coverUrl"
                   v-lazy-cover="item.coverUrl"
@@ -866,7 +913,7 @@ onUnmounted(() => {
                 <div class="flex items-center gap-1.5 pt-1" @click.stop>
                   <button
                     type="button"
-                    class="flex-1 rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 px-2.5 py-1 text-[11px] text-white font-medium shadow-2xs transition hover:brightness-105"
+                    class="flex-1 border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-2.5 py-1 text-[11px] text-[#1d5fb8] font-semibold transition hover:border-[#8ab4ea] hover:bg-[#eaf2fc] disabled:opacity-50"
                     :disabled="importingId === item.id"
                     @click="void handleImportAsset(item)"
                   >
@@ -875,7 +922,7 @@ onUnmounted(() => {
                   <button
                     v-if="item.booth"
                     type="button"
-                    class="border border-slate-200 rounded-full bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:border-sky-300 hover:text-sky-700"
+                    class="border border-slate-200 rounded-lg bg-white px-2.5 py-1 text-[11px] text-slate-600 hover:border-sky-300 hover:text-sky-700"
                     @click="void invokeOpenExternal({ url: `https://booth.pm/ja/items/${item.booth}` })"
                   >
                     在BOOTH查看
@@ -884,20 +931,40 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
+
+          <div v-if="visibleAssets.length < assets.length" class="mt-3 flex justify-center">
+            <button
+              type="button"
+              class="border border-[#d5e1f0] rounded-lg bg-[#f0f5fa] px-4 py-1.5 text-xs text-[#1d5fb8] font-medium hover:bg-[#eaf2fc]"
+              @click="assetVisibleLimit += 24"
+            >
+              加载更多素材（已显示 {{ visibleAssets.length }} / {{ assets.length }}）
+            </button>
+          </div>
         </div>
 
-        <!-- Lightweight Mascot Widget (avoids mounting a 2nd Live2D WebGL context that corrupts CubismShader_WebGL) -->
-        <div class="pointer-events-auto absolute bottom-3 right-3 z-20 w-44 overflow-hidden border border-white rounded-3xl bg-white/90 shadow-[0_12px_36px_rgba(29,95,184,0.16)] backdrop-blur-xl">
-          <div class="mx-2.5 mt-2 rounded-2xl bg-sky-50/90 px-2.5 py-1 text-center text-[10px] text-sky-800 font-medium">
-            {{ mascotSpeech }}
-          </div>
-          <div class="h-48 w-full flex items-center justify-center p-1.5">
-            <img
-              :src="vrcMascotChibiPng"
-              alt="大肥鱼小姐"
-              class="h-full w-full object-contain drop-shadow-[0_6px_12px_rgba(29,95,184,0.18)]"
-            >
-          </div>
+        <!-- Compact non-blocking Mascot Tip Pill (expands only on click) -->
+        <div class="pointer-events-auto absolute bottom-2 right-2 z-20 overflow-hidden border border-[#d5e1f0] bg-white/96 shadow-sm" :class="mascotExpanded ? 'w-44 rounded-2xl' : 'rounded-full'">
+          <button
+            type="button"
+            class="w-full flex items-center justify-between gap-2 px-3 py-1 text-[11px] text-[#365070] font-medium hover:bg-[#f0f5fa]"
+            @click="mascotExpanded = !mascotExpanded"
+          >
+            <span>🐟 {{ totalAssets }} 件素材</span>
+            <span class="text-[10px] opacity-75">{{ mascotExpanded ? '收起 ×' : '提示 ▴' }}</span>
+          </button>
+          <template v-if="mascotExpanded">
+            <div class="mx-2.5 mt-1.5 rounded-xl bg-sky-50/90 px-2.5 py-1 text-center text-[10px] text-sky-800 font-medium">
+              {{ mascotSpeech }}
+            </div>
+            <div class="h-44 w-full flex items-center justify-center p-1.5">
+              <img
+                :src="vrcMascotChibiPng"
+                alt="大肥鱼小姐"
+                class="h-full w-full object-contain"
+              >
+            </div>
+          </template>
         </div>
       </main>
     </div>
