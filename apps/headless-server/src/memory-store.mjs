@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { buildMemoryProvenance, createMemoryRecord, detectMemoryConflicts, filterMemoriesByAccess } from './agent-core/memory-schema.mjs'
 import { ensurePersonaPack } from './prompt-orchestration.mjs'
 import {
   archiveAndRotateJsonl,
@@ -25,7 +26,10 @@ function buildCapabilityLines(cfg) {
   const catalogFile = join(cfg.workspaceDir, 'TOOLS.md')
   return [
     '你不只是聊天，你在这台机器上有真实的手；**工具清单不在本提示词里，而在工具目录中**。',
-    `- 简单聊天不用翻目录；只要涉及查记忆、Live2D 表情动作演示、日程提醒、QQ、联网搜索/网页/文件/命令/截屏、摄像头拍照、工作子窗口、天气时间或游戏控制（如 \`game_pack\` / \`game_bridge_call\` / 原神日常 / 智能家居），**先调用 \`tool_index({ query: "关键词" })\` 或读取 \`${catalogFile}\` 核对真实工具名与参数再调用**（查网上新词或新模型优先用 \`web_search\`）。`,
+    `- 简单聊天不用翻目录；只要涉及查记忆、Live2D 表情动作演示、日程提醒、QQ、联网搜索/网页/文件/命令/截屏、摄像头拍照、工作子窗口、天气时间或游戏控制（如 \`game_pack\` / \`game_bridge_call\` / 原神日常 / 智能家居），**找工具只用 \`tool_index({ query: "具体词" })\` 检索，最多 1–2 次，查到就停**（查网上新词或新模型优先用 \`web_search\`）。**不要整读 \`${catalogFile}\`，文件很大**；确需查 TOOLS.md 时只读相关片段（不要整读）；可先用 \`tool_index\` 定位工具名。`,
+    '- 纯表达/闲聊请求（唱歌、写诗、讲故事、普通聊天）**直接文字回答**，不要为找“语音出口”去 grep、翻源码、读配置或查日志；只有用户明确要「发语音/读出来/语音消息/听声音」时才查语音工具。',
+    '- 不要翻运行源码或日志确认某个工具怎么实现，工具用法以 `tool_index` 返回为准。',
+    '- `memory_recall` 用具体关键词、`limit ≤ 8`，命中就停，禁止换关键词反复查。',
     '- 严禁凭记忆编造不存在的「管家/服务」或猜工具名；查完目录确认真没有，再如实告诉主人。',
   ]
 }
@@ -42,20 +46,35 @@ export function readJsonSafe(file, fallback) {
 
 export function writeJsonAtomic(file, value) {
   mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
-  writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8')
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  const serialized = JSON.stringify(value, null, 2)
+  writeFileSync(tmp, serialized, 'utf8')
   try {
     renameSync(tmp, file)
   }
-  catch {
-    writeFileSync(file, JSON.stringify(value, null, 2), 'utf8')
+  catch (renameErr) {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp)
+    }
+    catch {
+      // Ignore cleanup failure when rethrowing write error.
+    }
+    // Windows fallback when target is temporarily locked; still throws if write fails.
+    try {
+      writeFileSync(file, serialized, 'utf8')
+    }
+    catch (writeErr) {
+      throw writeErr instanceof Error ? writeErr : renameErr
+    }
   }
 }
 
-export function loadMemories(cfg, query = '', limit = 40) {
+export function loadMemories(cfg, query = '', limit = 40, accessCtx = null) {
   const raw = readJsonSafe(cfg.memoryFile, [])
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.memories) ? raw.memories : []
-  const active = list.filter(m => m && !m.deleted)
+  const active = accessCtx
+    ? filterMemoriesByAccess(list, accessCtx)
+    : list.filter(m => m && !m.deleted)
   const q = String(query || '').trim().toLowerCase()
   if (!q) {
     return {
@@ -85,20 +104,87 @@ export function loadMemories(cfg, query = '', limit = 40) {
   }
 }
 
-export function addMemoryItem(cfg, description, body = '', importance = 5, source = 'headless') {
-  const raw = readJsonSafe(cfg.memoryFile, [])
-  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.memories) ? raw.memories : []
-  const item = {
-    id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    description: String(description || '').trim(),
-    body: String(body || '').trim(),
-    importance: Math.min(10, Math.max(1, Number(importance) || 5)),
+function readExistingMemoryListStrict(file) {
+  if (!existsSync(file)) return { ok: true, list: [] }
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+  }
+  catch (err) {
+    return { ok: false, error: `corrupted_memory_json:${err instanceof Error ? err.message : String(err)}` }
+  }
+  if (Array.isArray(parsed)) return { ok: true, list: parsed }
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.memories)) return { ok: true, list: parsed.memories }
+  return { ok: false, error: 'invalid_memory_store_schema' }
+}
+
+export function addMemoryItemSafe(cfg, description, body = '', importance = 5, source = 'headless', meta = {}, trustedContext = null) {
+  const existing = readExistingMemoryListStrict(cfg.memoryFile)
+  if (!existing.ok) return existing
+  const list = existing.list
+  const rawMeta = meta && typeof meta === 'object' ? { ...meta } : {}
+  // FIX-01-H: Strip caller/model-controllable reserved provenance fields before building record.
+  delete rawMeta.sourceConvo
+  delete rawMeta.sourceActor
+  delete rawMeta.sourceRuntime
+  delete rawMeta.sourceEventId
+  delete rawMeta.provenanceStatus
+  delete rawMeta.runtimeTrusted
+  const hasTrusted = Boolean(trustedContext && typeof trustedContext === 'object')
+  const effectiveScope = hasTrusted && typeof trustedContext.scope === 'string' && trustedContext.scope.trim()
+    ? trustedContext.scope.trim()
+    : (rawMeta.scope || 'owner')
+  const provenance = buildMemoryProvenance(
+    { scope: effectiveScope },
+    hasTrusted
+      ? {
+          scope: effectiveScope,
+          sourceConvo: trustedContext.sourceConvo,
+          sourceActor: trustedContext.sourceActor,
+          sourceRuntime: trustedContext.sourceRuntime || source || 'headless',
+          sourceEventId: trustedContext.sourceEventId,
+          provenanceStatus: trustedContext.provenanceStatus,
+        }
+      : null,
+  )
+  // Positional runtime `source` (not model meta) is safe to record even when unverified.
+  if (!provenance.sourceRuntime && typeof source === 'string' && source.trim()) {
+    provenance.sourceRuntime = source.trim()
+  }
+  // Refuse non-owner persistent write missing trusted runtime context (FIX-01-H).
+  if (!hasTrusted && effectiveScope !== 'owner') {
+    return { ok: false, error: 'untrusted_context_denied_for_non_owner_scope' }
+  }
+  const item = createMemoryRecord({
+    ...rawMeta,
+    description,
+    body,
+    importance,
     source,
-    createdAt: new Date().toISOString(),
+    layer: rawMeta.layer || 'semantic',
+    scope: effectiveScope,
+  })
+  Object.assign(item, provenance)
+  const conflicts = detectMemoryConflicts(list, item)
+  if (conflicts.length > 0) {
+    item.conflictsWith = [...new Set([...item.conflictsWith, ...conflicts])]
   }
   list.push(item)
-  writeJsonAtomic(cfg.memoryFile, list)
-  return item
+  try {
+    writeJsonAtomic(cfg.memoryFile, list)
+    return { ok: true, item }
+  }
+  catch (err) {
+    return { ok: false, error: `write_failed:${err instanceof Error ? err.message : String(err)}` }
+  }
+}
+
+export function addMemoryItem(cfg, description, body = '', importance = 5, source = 'headless', meta = {}, trustedContext = null) {
+  const res = addMemoryItemSafe(cfg, description, body, importance, source, meta, trustedContext)
+  if (!res.ok) {
+    throw new Error(`addMemoryItem failed: ${res.error}`)
+  }
+  return res.item
 }
 
 export function buildRuntimeCapabilityBlock(cfg) {

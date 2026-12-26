@@ -11,6 +11,8 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { appendRotatingJsonl } from '../game-core/log-rotate.mjs'
+import { checkSeedSeasonFit } from './strategy-guide.mjs'
+import { parseAnchorsJson } from './unlock-tree.mjs'
 
 export const FSM_STATUS = Object.freeze({
   DONE: 'DONE',
@@ -174,6 +176,11 @@ export function pickCropSeedFromBag(parsed) {
     if (/种子/.test(it.name) || /\[种子/.test(it.raw)) return it.name
   }
   return ''
+}
+
+export function bagHasScythe(parsed) {
+  const items = Array.isArray(parsed?.bagItems) ? parsed.bagItems : []
+  return items.some(it => /镰刀|scythe/i.test(String(it?.name || '')))
 }
 
 export function needsNewChestInStoreText(text) {
@@ -356,6 +363,8 @@ export function parseStardewState(stateText) {
   const hpM = t.match(/(?:生命|HP)[：:]\s*(\d+)\s*\/\s*(\d+)/i)
   const locM = t.match(/地点[：:]\s*([^\s（(]+)/)
   const freeM = t.match(/背包空位[：:]\s*(\d+)/)
+  const bagSizeM = t.match(/背包空位[：:]\s*\d+[^\n]*?共\s*(\d+)\s*格/)
+  const mailM = t.match(/邮箱里有\s*(\d+)\s*封未读信件/)
   const deepestM = t.match(/最深(?:矿层|层数)[：:]\s*(\d+)/)
 
   const bagItems = parseBagSection(t)
@@ -394,6 +403,9 @@ export function parseStardewState(stateText) {
     location,
     raining: /天气[：:]\s*(下雨|雷雨)/.test(t),
     freeSlots,
+    bagSize: bagSizeM ? Number(bagSizeM[1]) : 12,
+    unreadMail: mailM ? Number(mailM[1]) : 0,
+    mailboxCoords: parseMailboxCoords(t),
     inMine,
     deepestMineFloor: deepestM ? Number(deepestM[1]) : 0,
     bagItems,
@@ -420,6 +432,20 @@ export function parseStardewState(stateText) {
     },
     rawText: t,
   }
+}
+
+export function parseMailboxCoords(stateText) {
+  const m = String(stateText || '').match(/邮箱在\s*Farm\s*的\s*\((\d+)\s*,\s*(\d+)\)/)
+  return m ? { x: Number(m[1]), y: Number(m[2]) } : null
+}
+
+/**
+ * Checks whether the shared board reports a festival or birthday occurring TODAY
+ * (ignores upcoming headers like "近期节日" / "近期生日" / "3 天后").
+ */
+export function hasTodayFestivalOrBirthday(boardText) {
+  const lines = String(boardText || '').split('\n')
+  return lines.some(l => /今天是[^\n]*节|今天就?有[^\n]*(?:节日|生日)|(?:^|[\s·:：])今天[^\n]*(?:节日|生日|过生日)|节日(?:开始|进行中)|Festival\s+today|Birthday\s+today/i.test(l))
 }
 
 export function parseCharMap(text) {
@@ -481,11 +507,30 @@ function parseItemIndexCounts(indexText, wantedNames) {
       if (!boundaryRe.test(line)) continue
       const bM = line.match(/背包[^0-9]*(\d+)/)
       if (bM) bag = Math.max(bag, Number(bM[1]))
-      const cM = line.match(/箱子[^0-9]*(\d+)/)
-      if (cM) chest = Math.max(chest, Number(cM[1]))
+      // Prefer real chest stack counts after coordinates: "箱子：Farm(75,21) 2个；Farm(76,21) 3个"
+      const chestSection = line.split(/箱子[：:]/)[1]
+      if (chestSection) {
+        const chestMatches = [...chestSection.matchAll(/([A-Za-z_]+)\s*\(\s*\d+\s*,\s*\d+\s*\)\s*(\d+)\s*个/g)]
+        if (chestMatches.length > 0) {
+          let sum = 0
+          for (const cm of chestMatches) {
+            sum += Number(cm[2])
+            if (!firstChest) firstChest = cm[1]
+          }
+          chest = Math.max(chest, sum)
+        } else {
+          // Strip Location(x,y) before fallback number match so coordinates never masquerade as counts.
+          const stripped = chestSection.replace(/[A-Za-z_]+\s*\(\s*\d+\s*,\s*\d+\s*\)/g, '')
+          const cM = stripped.match(/(\d+)\s*个|(\d+)/)
+          if (cM) chest = Math.max(chest, Number(cM[1] || cM[2]))
+        }
+      } else {
+        const cM = line.match(/箱子[^0-9(]*(\d+)/)
+        if (cM) chest = Math.max(chest, Number(cM[1]))
+      }
       const totM = line.match(/(?:总计|合计|一共|共有|共)\s*[:：]?\s*(\d+)/)
       if (totM) explicitTotal = Math.max(explicitTotal, Number(totM[1]))
-      if (!bM && !cM && !totM) {
+      if (!bM && !chestSection && !totM) {
         const gen = line.match(/(?:x|×)\s*(\d+)/i)
         if (gen) chest += Number(gen[1])
       }
@@ -497,6 +542,15 @@ function parseItemIndexCounts(indexText, wantedNames) {
     counts[name] = { bag, chest: inferredChest, total, firstChest }
   }
   return counts
+}
+
+async function drainCutsceneDialogue(callTool, maxSteps = 10) {
+  for (let i = 0; i < maxSteps; i++) {
+    const d = await callTool('dialogue', {})
+    const dt = String(d?.text || '')
+    if (d?.isError || /没有(?:对话|剧情|可点)|失败[：:]/.test(dt)) break
+  }
+  await callTool('close_menu', {})
 }
 
 function inferMineStartLevel(targetItem = '') {
@@ -531,6 +585,7 @@ export function evaluateFsmCandidates(parsed, opts = {}) {
     milkPailNeeded = false,
     hayNeeded = false,
     scarecrowPlaced = false,
+    scarecrowRecipeLocked = false,
     boardText = '',
     reorgDoneToday = false,
   } = opts
@@ -557,18 +612,24 @@ export function evaluateFsmCandidates(parsed, opts = {}) {
   // 3. Farm plot / construction / scarecrow
   if (h >= 22) {
     rows.push(`- fsm_farm_plot: [LATE] 时间已晚(${parsed.timeStr})，不宜大施工`)
-  } else if (!scarecrowPlaced && parsed.season && parsed.season !== '冬') {
+  } else if (!scarecrowPlaced && !scarecrowRecipeLocked && parsed.season && parsed.season !== '冬') {
     rows.push(`- fsm_farm_plot: [PRIORITY_READY] 尚无稻草人标记，可用 mode="craft_scarecrow" 或推进分区清地/建田/铺路${reorgDoneToday ? '' : '（今日尚未施工）'}`)
   } else {
-    rows.push(`- fsm_farm_plot: [READY] 体力=${parsed.energy}/${parsed.energyMax}${reorgDoneToday ? '' : ' · 今日尚未做布局施工'}`)
+    const scLockNote = scarecrowRecipeLocked ? '（稻草人配方待耕种1级解锁，暂缓 craft_scarecrow）' : ''
+    rows.push(`- fsm_farm_plot: [READY] 体力=${parsed.energy}/${parsed.energyMax}${reorgDoneToday ? '' : ' · 今日尚未做布局施工'}${scLockNote}`)
   }
 
   // 4. Sprinkler upgrade
-  rows.push(
-    h < 22
-      ? `- fsm_sprinkler_upgrade: [READY] 可体检网格/回收旧款/按网格铺优质(3x3)或铱(5x5)洒水器`
-      : `- fsm_sprinkler_upgrade: [LATE] 时间过晚`
-  )
+  const hasSprinklerMats = (parsed.ingots?.iron >= 1 && parsed.ingots?.gold >= 1 && parsed.ingots?.refinedQuartz >= 1)
+    || (parsed.ores?.iron >= 5 && parsed.ores?.gold >= 5)
+    || /洒水器|Sprinkler/i.test(parsed.rawText || '')
+  if (h >= 22) {
+    rows.push(`- fsm_sprinkler_upgrade: [LATE] 时间过晚`)
+  } else if (!hasSprinklerMats) {
+    rows.push(`- fsm_sprinkler_upgrade: [LOW_MATS] 背包未检测到洒水器或铁/金锭，先下矿炼锭再升级`)
+  } else {
+    rows.push(`- fsm_sprinkler_upgrade: [READY] 可体检网格/回收旧款/按网格铺优质(3x3)或铱(5x5)洒水器`)
+  }
 
   // 5. Smelt & machines
   const hasOre = parsed.ores.copper >= 5 || parsed.ores.iron >= 5 || parsed.ores.gold >= 5
@@ -608,7 +669,10 @@ export function evaluateFsmCandidates(parsed, opts = {}) {
   rows.push(`- fsm_forage_and_cc: [${h < 22 ? 'READY' : 'LATE'}] 顺手野外采集+捐社区中心收集包+捐博物馆+砸晶球`)
 
   // 10. Fishing
-  if (!parsed.hasFishingRod) {
+  if (!parsed.hasFishingRod && parsed.unreadMail > 0) {
+    const mc = parsed.mailboxCoords ? `(${parsed.mailboxCoords.x},${parsed.mailboxCoords.y})` : '邮箱'
+    rows.push(`- fsm_fishing: [READY_READ_MAIL] 背包无鱼竿，但邮箱有 ${parsed.unreadMail} 封未读信，调用后自动前往 Farm ${mc} 读信领竿`)
+  } else if (!parsed.hasFishingRod) {
     rows.push(`- fsm_fishing: [BLOCKED] 背包无鱼竿`)
   } else if (parsed.energy < FISH_MIN_ENERGY) {
     rows.push(`- fsm_fishing: [LOW_ENERGY] 体力=${parsed.energy}`)
@@ -617,7 +681,7 @@ export function evaluateFsmCandidates(parsed, opts = {}) {
   }
 
   // 11. Social & festival
-  const hasFestOrBday = /节日|生日|Festival|Birthday/i.test(boardText)
+  const hasFestOrBday = hasTodayFestivalOrBirthday(boardText)
   rows.push(`- fsm_social_and_festival: [${hasFestOrBday ? 'PRIORITY_READY' : 'OPTIONAL'}] ${hasFestOrBday ? '共享板提示今日有节日/生日！' : '送礼（每日每人限1次）/参节'}`)
 
   // 12. End day sleep
@@ -684,6 +748,8 @@ export const FSM_TOOLS = [
           y1: { type: 'number' },
           x2: { type: 'number' },
           y2: { type: 'number' },
+          x: { type: 'number', description: 'craft_scarecrow 放置目标 x（必填才能自动摆放）' },
+          y: { type: 'number', description: 'craft_scarecrow 放置目标 y（必填才能自动摆放）' },
           crop: { type: 'string', description: '作物中文名或 mixed' },
           seed: { type: 'string', description: '明确种子名，如 土豆种子' },
           include_trees: { type: 'boolean', description: 'master_clear 时是否砍树（默认 true，开垦/清田请保持 true；底层会保护带采集器的树）' },
@@ -722,6 +788,8 @@ export const FSM_TOOLS = [
           y1: { type: 'number' },
           x2: { type: 'number' },
           y2: { type: 'number' },
+          x: { type: 'number', description: 'craft_scarecrow 放置目标 x（必填才能自动摆放）' },
+          y: { type: 'number', description: 'craft_scarecrow 放置目标 y（必填才能自动摆放）' },
         },
       },
     },
@@ -953,6 +1021,21 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
         if (parseStardewState(re.text).freeSlots <= 2) await callTool('auto_store', {})
       }
       if (s0.location && s0.location !== 'Farm') await callTool('travel_to', { location: 'Farm' })
+      // Auto-read unread mailbox letters (up to 3/morning) so Willy's rod, recipes, and quests aren't missed.
+      let mailReadCount = 0
+      if (s0.unreadMail > 0 && !args.skip_mail) {
+        const mb = s0.mailboxCoords || { x: 68, y: 16 }
+        const toRead = Math.min(3, s0.unreadMail)
+        for (let i = 0; i < toRead; i++) {
+          const mr = await callTool('interact', { x: mb.x, y: mb.y })
+          if (mr.isError) break
+          if (/对话框|LetterViewer|菜单|当前界面/.test(mr.text)) {
+            await callTool('dialogue', {})
+            await callTool('close_menu', {})
+          }
+          mailReadCount++
+        }
+      }
       await callTool('harvest_crops', {})
       if (!s0.raining) await callTool('water_crops', {})
       const care = await callTool('care_animals', { door: s0.raining ? 'close' : 'open' })
@@ -994,7 +1077,7 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
       return finish({
         status: FSM_STATUS.DONE,
         code: 'MORNING_COMPLETE',
-        summary: `早晨例行完成（${s0.raining ? '雨天免浇水' : '已浇水'}，作物+动物处理完毕）。`,
+        summary: `早晨例行完成（${s0.raining ? '雨天免浇水' : '已浇水'}，作物+动物处理完毕${mailReadCount > 0 ? `，已读信 ${mailReadCount} 封` : ''}）。`,
         beforeAfter: `空位 ${s0.freeSlots} -> ${s1.freeSlots}，体力 ${s0.energy} -> ${s1.energy}`,
         details: steps,
       })
@@ -1004,14 +1087,58 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
     if (name === 'fsm_ship_and_tidy') {
       const ship = await callTool('ship_haul', { dry_run: Boolean(args.dry_run) })
       let chestPlacedNow = 0
+      const placeChestFromBag = async (reasonLabel, curStateRef) => {
+        if (curStateRef.location && curStateRef.location !== 'Farm') await callTool('travel_to', { location: 'Farm' })
+        const existingList = await callTool('list_chests', {})
+        const existingCoords = parseExistingChestCoords(existingList.text)
+        const existingSet = new Set(existingCoords.map(c => `${c.x},${c.y}`))
+        let targets = []
+        // Prefer dynamic map-agnostic chestTiles from farm_anchors (works on Riverland/Forest/Beach/Meadowlands).
+        try {
+          const anc = await callTool('farm_anchors', {})
+          const parsedAnc = parseAnchorsJson(anc.text)
+          if (parsedAnc?.chestTiles?.length) {
+            targets = parsedAnc.chestTiles.filter(pt => !existingSet.has(`${pt.x},${pt.y}`))
+          }
+        } catch { /* fallback below */ }
+        if (targets.length === 0) {
+          const layout = await callTool('get_farm_layout', { x1: 72, y1: 17, x2: 89, y2: 23 })
+          targets = pickChestPlacementTiles(layout.text, existingCoords, 6)
+        }
+        let placed = false
+        for (const pt of targets) {
+          const pl = await callTool('place_item', { item: '宝箱', x: pt.x, y: pt.y })
+          if (!pl.isError) {
+            placed = true
+            chestPlacedNow++
+            steps.push(`[chest_placed] ${reasonLabel} => (${pt.x},${pt.y})`)
+            break
+          }
+        }
+        if (!placed && targets.length === 0) {
+          const fallbackPl = await callTool('place_item', { item: '宝箱', x: 86, y: 21 })
+          if (!fallbackPl.isError) {
+            placed = true
+            chestPlacedNow++
+            steps.push(`[chest_placed] ${reasonLabel} => (86,21)`)
+          }
+        }
+        return placed
+      }
       const craftAndPlaceChest = async (reasonLabel) => {
+        let curState = parseStardewState((await callTool('get_state', {})).text)
+        // If already carrying a Chest in bag, place it directly instead of crafting another one!
+        if (countItemInBag(curState, /^(?:宝箱|Chest)$/) > 0) {
+          const placedExisting = await placeChestFromBag(`${reasonLabel}_from_bag`, curState)
+          return { ok: placedExisting, code: placedExisting ? 'CHEST_PLACED' : 'PLACE_FAILED', woodTotal: 0 }
+        }
         const idx = await callTool('item_index', { items: '木材' })
         const wood = parseItemIndexCounts(idx.text, ['木材'])['木材']
         if (wood.total < 50) {
           return { ok: false, code: 'NO_WOOD', woodTotal: wood.total }
         }
         if (wood.bag < 50 && wood.chest > 0) await callTool('take_items', { items: '木材' })
-        let curState = parseStardewState((await callTool('get_state', {})).text)
+        curState = parseStardewState((await callTool('get_state', {})).text)
         if (curState.freeSlots < 1) {
           const candidates = pickSlotToFreeForChest(curState)
           for (const cand of candidates) {
@@ -1037,34 +1164,20 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
         if (made.isError) {
           return { ok: false, code: 'CRAFT_FAILED', woodTotal: wood.total, text: made.text }
         }
-        if (curState.location && curState.location !== 'Farm') await callTool('travel_to', { location: 'Farm' })
-        const existingList = await callTool('list_chests', {})
-        const existingCoords = parseExistingChestCoords(existingList.text)
-        const layout = await callTool('get_farm_layout', { x1: 72, y1: 17, x2: 89, y2: 23 })
-        const targets = pickChestPlacementTiles(layout.text, existingCoords, 6)
-        let placed = false
-        for (const pt of targets) {
-          const pl = await callTool('place_item', { item: '宝箱', x: pt.x, y: pt.y })
-          if (!pl.isError) {
-            placed = true
-            chestPlacedNow++
-            steps.push(`[chest_placed] ${reasonLabel} => (${pt.x},${pt.y})`)
-            break
-          }
-        }
-        if (!placed && targets.length === 0) {
-          const fallbackPl = await callTool('place_item', { item: '宝箱', x: 86, y: 21 })
-          if (!fallbackPl.isError) {
-            placed = true
-            chestPlacedNow++
-          }
-        }
+        const placed = await placeChestFromBag(reasonLabel, curState)
         return { ok: placed, code: placed ? 'CHEST_PLACED' : 'PLACE_FAILED', woodTotal: wood.total }
       }
 
       if (!args.dry_run) {
         const mid = parseStardewState((await callTool('get_state', {})).text)
         if (mid.freeSlots <= 6 || args.keep_items || args.organize) {
+          // Proactively place a Chest already sitting in the bag when no chest exists on the farm yet!
+          if (countItemInBag(mid, /^(?:宝箱|Chest)$/) > 0) {
+            const existingBefore = await callTool('list_chests', {})
+            if (parseExistingChestCoords(existingBefore.text).length === 0) {
+              await placeChestFromBag('bag_chest_first', mid)
+            }
+          }
           const storeArgs = args.keep_items ? { keep: String(args.keep_items) } : {}
           const stored = await callTool('auto_store', storeArgs)
           if (needsNewChestInStoreText(stored.text) && args.craft_chest_if_full !== false) {
@@ -1164,11 +1277,44 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
           }
           await callTool('take_items', { items: '木材,煤炭,纤维' })
           const cr = await callTool('craft', { recipe: 'Scarecrow', count: 1 })
-          if (cr.isError) return finish({ status: FSM_STATUS.BLOCKED, code: 'CRAFT_SCARECROW_FAIL', summary: cr.text, details: steps })
+          if (cr.isError) {
+            if (/不会制作|未学会|配方/.test(cr.text || '')) {
+              ctx.onScarecrowRecipeLocked?.()
+              return finish({
+                status: FSM_STATUS.PRECHECK_FAIL,
+                code: 'UNLOCK_FARMING_LVL1',
+                summary: `尚未解锁 Scarecrow 配方（耕种等级达 1 级后自动学会，当前先浇水/收获升级后再做稻草人）。`,
+                nextSuggestedFsm: 'fsm_fishing',
+                details: steps,
+              })
+            }
+            return finish({ status: FSM_STATUS.BLOCKED, code: 'CRAFT_SCARECROW_FAIL', summary: cr.text, details: steps })
+          }
         } else if (c['稻草人'].bag <= 0) {
-          await callTool('take_items', { items: '稻草人' })
+          const chestList = await callTool('list_chests', { item: '稻草人' })
+          const scChests = parseExistingChestCoords(chestList.text)
+          if (scChests.length > 0) {
+            await callTool('take_items', { items: '稻草人', x: scChests[0].x, y: scChests[0].y })
+          } else {
+            return finish({
+              status: FSM_STATUS.PRECHECK_FAIL,
+              code: 'SCARECROW_CHEST_NOT_FOUND',
+              summary: `未找到存放稻草人的箱子坐标：${chestList.text}`,
+              details: steps,
+            })
+          }
         }
-        const pl = await callTool('place_item', { item: '稻草人' })
+        const placeX = Number.isFinite(Number(args.x)) ? Math.round(Number(args.x)) : null
+        const placeY = Number.isFinite(Number(args.y)) ? Math.round(Number(args.y)) : null
+        if (placeX == null || placeY == null) {
+          return finish({
+            status: FSM_STATUS.PARTIAL,
+            code: 'SCARECROW_NEED_COORDS',
+            summary: '稻草人已在背包/箱中备好，但缺少放置坐标 x/y，请从农田布局选好空格后传 x, y 调用或直接 place_item。',
+            details: steps,
+          })
+        }
+        const pl = await callTool('place_item', { item: '稻草人', x: placeX, y: placeY })
         const afterLayout = summarizeLayoutText((await callTool('get_farm_layout', {})).text)
         if (!pl.isError) ctx.onScarecrowPlaced?.()
         return finish({
@@ -1181,9 +1327,29 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
       }
 
       if (mode === 'master_clear') {
+        const includeTrees = args.include_trees !== false
+        let missingScytheNote = ''
+        if (!bagHasScythe(s0)) {
+          const scIdx = await callTool('item_index', { items: '镰刀' })
+          const scCnt = parseItemIndexCounts(scIdx.text, ['镰刀'])['镰刀']
+          if (scCnt.chest > 0) {
+            await callTool('take_items', { items: '镰刀' })
+          } else if (scCnt.bag <= 0) {
+            if (!includeTrees) {
+              return finish({
+                status: FSM_STATUS.PRECHECK_FAIL,
+                code: 'MISSING_SCYTHE',
+                summary: '背包和箱子都没有「镰刀」！除草/割杂草必须用镰刀（0体力），禁止用锄头或斧头替代。请先去镇长家 ManorHouse 失物招领箱取回，或请工程师补发镰刀。',
+                nextSuggestedFsm: 'fsm_ship_and_tidy',
+                details: steps,
+              })
+            }
+            missingScytheNote = '（注意：背包与箱子均无「镰刀」，除草需先去 ManorHouse 失物招领箱取回，严禁用锄头/斧头除草）'
+          }
+        }
         const hasRect = [args.x1, args.y1, args.x2, args.y2].every(v => Number.isFinite(Number(v)))
         const clr = hasRect
-          ? await callTool('clear_zone', { x1: Number(args.x1), y1: Number(args.y1), x2: Number(args.x2), y2: Number(args.y2), include_trees: args.include_trees !== false })
+          ? await callTool('clear_zone', { x1: Number(args.x1), y1: Number(args.y1), x2: Number(args.x2), y2: Number(args.y2), include_trees: includeTrees })
           : await callTool('clear_farm', {})
         const afterLayout = summarizeLayoutText((await callTool('get_farm_layout', {})).text)
         const noOp = /没有可以清理的东西/.test(clr.text)
@@ -1191,7 +1357,7 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
         return finish({
           status: clr.isError ? FSM_STATUS.BLOCKED : (noOp ? FSM_STATUS.PARTIAL : FSM_STATUS.DONE),
           code: noOp ? 'ZONE_ALREADY_CLEAN' : (clr.isError ? 'CLEAR_FAIL' : 'ZONE_CLEARED'),
-          summary: noOp ? '该区本就干净（无需重复清理），请改做开田/铺路/下矿。' : clr.text.slice(0, 180),
+          summary: (noOp ? '该区本就干净（无需重复清理），请改做开田/铺路/下矿。' : clr.text.slice(0, 180)) + missingScytheNote,
           beforeAfter: `${beforeLayout} -> ${afterLayout}`,
           details: steps,
         })
@@ -1400,10 +1566,10 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
 
       if (mode === 'rearrange') {
         const res = await callTool('rearrange_machines', {
-          x1: Number.isFinite(Number(args.x1)) ? Number(args.x1) : 72,
-          y1: Number.isFinite(Number(args.y1)) ? Number(args.y1) : 41,
-          x2: Number.isFinite(Number(args.x2)) ? Number(args.x2) : 82,
-          y2: Number.isFinite(Number(args.y2)) ? Number(args.y2) : 48,
+          x1: Number.isFinite(Number(args.x1)) ? Number(args.x1) : 45,
+          y1: Number.isFinite(Number(args.y1)) ? Number(args.y1) : 22,
+          x2: Number.isFinite(Number(args.x2)) ? Number(args.x2) : 54,
+          y2: Number.isFinite(Number(args.y2)) ? Number(args.y2) : 29,
           max_move: 12,
         })
         const afterLayout = summarizeLayoutText((await callTool('get_farm_layout', {})).text)
@@ -1577,18 +1743,18 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
           details: steps,
         })
       }
-      if (!s0.inMine && s0.freeSlots < 10) {
+      if (!s0.inMine && s0.freeSlots < 8) {
         await callTool('auto_store', { keep: DEFAULT_MINE_KEEP })
         const re = parseStardewState((await callTool('get_state', {})).text)
-        if (re.freeSlots < 8) {
+        if (re.freeSlots < 6) {
           await callTool('ship_haul', { dry_run: false })
           const re2 = parseStardewState((await callTool('get_state', {})).text)
-          if (re2.freeSlots < 8) {
+          if (re2.freeSlots < 6) {
             return finish({
               status: FSM_STATUS.PRECHECK_FAIL,
               code: 'BAG_FULL',
-              summary: `清包后仍只有 ${re2.freeSlots} 空位（下矿至少需 8 格），先扩展宝箱或扔垃圾后再下矿。`,
-              missing: { freeSlotsNeeded: 8, freeSlotsNow: re2.freeSlots },
+              summary: `清包后仍只有 ${re2.freeSlots} 空位（下矿至少需 6 格），先扩展宝箱或扔垃圾后再下矿。`,
+              missing: { freeSlotsNeeded: 6, freeSlotsNow: re2.freeSlots },
               nextSuggestedFsm: 'fsm_ship_and_tidy',
               details: steps,
             })
@@ -1596,11 +1762,23 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
         }
       }
 
-      const prep = await callTool('mine_prep', {})
-      if (prep.isError || /武器[^✅]*(?:❌缺|缺)|镐子[^✅]*(?:❌缺|缺)|还缺武器|还缺.*镐子/.test(prep.text)) {
+      let prep = await callTool('mine_prep', {})
+      let missingWeapon = /武器[^✅\n]*(?:❌缺|缺)/.test(prep.text) || (prep.text.includes('还缺武器') && !/武器\s*✅/.test(prep.text))
+      const missingPickaxe = /镐子[^✅\n]*(?:❌缺|缺)/.test(prep.text) || (prep.text.includes('还缺') && prep.text.includes('镐子') && !/镐子\s*✅/.test(prep.text))
+      // Auto-unlock Marlon's free Rusty Sword by visiting Mine once on Day 5+.
+      const totalDayApprox = (s0.year > 0 ? (s0.year - 1) * 112 : 0) + (s0.dayOfSeason || 0)
+      if (missingWeapon && !missingPickaxe && totalDayApprox >= 5 && !s0.inMine) {
+        const goMine = await callTool('travel_to', { location: 'Mine' })
+        if (!goMine.isError) {
+          await drainCutsceneDialogue(callTool, 10)
+          prep = await callTool('mine_prep', {})
+          missingWeapon = /武器[^✅\n]*(?:❌缺|缺)/.test(prep.text) || (prep.text.includes('还缺武器') && !/武器\s*✅/.test(prep.text))
+        }
+      }
+      if (prep.isError || missingWeapon || missingPickaxe) {
         return finish({
           status: FSM_STATUS.PRECHECK_FAIL,
-          code: /镐/.test(prep.text) ? 'MISSING_PICKAXE' : 'MISSING_WEAPON',
+          code: missingPickaxe ? 'MISSING_PICKAXE' : (missingWeapon ? 'MISSING_WEAPON' : 'MINE_PREP_FAIL'),
           summary: `下矿装备检查未通过：${prep.text.slice(0, 160)}`,
           nextSuggestedFsm: 'fsm_shop_and_build',
           details: steps,
@@ -1704,8 +1882,57 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
 
       // buy
       if (!args.item) return finish({ status: FSM_STATUS.PRECHECK_FAIL, code: 'MISSING_ITEM_NAME', summary: 'buy 需要传 item 物品名', details: steps })
+      const isBackpackUpgrade = /背包|backpack/i.test(String(args.item))
+      if (isBackpackUpgrade) {
+        const curSize = Number(s0.bagSize) || 12
+        if (curSize >= 36) {
+          return finish({ status: FSM_STATUS.DONE, code: 'BACKPACK_MAXED', summary: '背包已是最大 36 格，无需再扩容。', details: steps })
+        }
+        const needGold = curSize <= 12 ? 2000 : 10000
+        const targetSize = curSize <= 12 ? 24 : 36
+        if (s0.gold < needGold) {
+          return finish({
+            status: FSM_STATUS.PRECHECK_FAIL,
+            code: 'LOW_GOLD',
+            summary: `升级 ${targetSize} 格背包需要 ${needGold}g，当前只有 ${s0.gold}g（缺 ${needGold - s0.gold}g）。`,
+            missing: { gold: needGold - s0.gold, haveGold: s0.gold, needGold },
+            nextSuggestedFsm: 'fsm_ship_and_tidy',
+            details: steps,
+          })
+        }
+        await callTool('travel_to', { location: 'SeedShop' })
+        const bpInt = await callTool('interact', { x: 7, y: 18 })
+        if (/选项|choice|购买|24|36/i.test(bpInt.text)) {
+          await callTool('dialogue', { choice: 0 })
+        }
+        await callTool('close_menu', {})
+        const stAfterBp = parseStardewState((await callTool('get_state', {})).text)
+        const upgraded = stAfterBp.bagSize > curSize || stAfterBp.gold < s0.gold
+        return finish({
+          status: upgraded ? FSM_STATUS.DONE : FSM_STATUS.PRECHECK_FAIL,
+          code: upgraded ? 'BACKPACK_UPGRADED' : 'BACKPACK_NOT_SHOP_ITEM',
+          summary: upgraded
+            ? `已通过 SeedShop(7,18) 蓝背包完成扩容：${curSize}格 -> ${stAfterBp.bagSize}格。`
+            : `已尝试交互 SeedShop(7,18) 蓝背包但未完成扩容（${bpInt.text.slice(0, 120)}）。注意不能用 buy("背包扩容") 购买。`,
+          beforeAfter: `背包 ${curSize}格 -> ${stAfterBp.bagSize}格，金币 ${s0.gold}g -> ${stAfterBp.gold}g`,
+          details: steps,
+        })
+      }
+      if (!args.force) {
+        const seedFit = checkSeedSeasonFit({ item: args.item, season: s0.season, day: s0.dayOfSeason })
+        if (seedFit.known && !seedFit.ok) {
+          return finish({
+            status: FSM_STATUS.PRECHECK_FAIL,
+            code: 'SEED_SEASON_MISMATCH',
+            summary: `${seedFit.reason}（已拦截购买，避免换季枯死亏钱）`,
+            missing: { crop: seedFit.cropName, daysNeeded: seedFit.daysNeeded, daysLeft: seedFit.daysLeft },
+            nextSuggestedFsm: 'fsm_farm_plot',
+            details: steps,
+          })
+        }
+      }
       if (s0.freeSlots < 1) {
-        return finish({ status: FSM_STATUS.PRECHECK_FAIL, code: 'BAG_FULL', summary: '背包满（0 空位），买前先清包。', nextSuggestedFsm: 'fsm_ship_and_tidy', details: steps })
+        return finish({ status: FSM_STATUS.PRECHECK_FAIL, code: 'BAG_FULL', summary: '背包满（0 空位），买前先清包（但扩容背包除外）。', nextSuggestedFsm: 'fsm_ship_and_tidy', details: steps })
       }
       await callTool('travel_to', { location: shop })
       await callTool('open_shop', {})
@@ -1717,6 +1944,15 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
       await callTool('close_menu', {})
       if (!bRes.isError && /挤奶桶|Milk Pail/i.test(String(args.item))) ctx.onMilkPailObtained?.()
       if (!bRes.isError && /干草|Hay/i.test(String(args.item))) ctx.onHayObtained?.()
+      if (isBackpackUpgrade && bRes.isError && /商店里没有/.test(bRes.text)) {
+        return finish({
+          status: FSM_STATUS.PRECHECK_FAIL,
+          code: 'BACKPACK_NOT_SHOP_ITEM',
+          summary: '背包扩容不在皮埃尔商店商品菜单里（不能用 buy("背包扩容") 购买）；请直接到 SeedShop 柜台交互蓝色背包道具，不要重复撞 BUY_FAILED。',
+          nextSuggestedFsm: 'fsm_ship_and_tidy',
+          details: steps,
+        })
+      }
       const st1 = parseStardewState((await callTool('get_state', {})).text)
       return finish({
         status: bRes.isError ? FSM_STATUS.BLOCKED : FSM_STATUS.DONE,
@@ -1747,7 +1983,15 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
         const dm = await callTool('donate_museum', {})
         return finish({ status: dm.isError ? FSM_STATUS.PARTIAL : FSM_STATUS.DONE, code: 'MUSEUM_CHECKED', summary: dm.text.slice(0, 180), details: steps })
       }
-      // all / forage
+      // all / forage — if Community Center isn't unlocked yet on sunny Day 5+ 08:00-13:00, walk BusStop -> Town first to trigger Lewis's cutscene.
+      const totalDayCc = (s0.year > 0 ? (s0.year - 1) * 112 : 0) + (s0.dayOfSeason || 0)
+      if (focus === 'all' && !s0.raining && totalDayCc >= 5 && s0.hour >= 8 && s0.hour < 13 && ctx.ccUnlocked === false) {
+        await callTool('travel_to', { location: 'BusStop' })
+        const goTown = await callTool('travel_to', { location: 'Town' })
+        if (!goTown.isError) {
+          await drainCutsceneDialogue(callTool, 10)
+        }
+      }
       const fd = await callTool('forage_and_donate', {})
       await callTool('donate_museum', {})
       const st1 = parseStardewState((await callTool('get_state', {})).text)
@@ -1762,10 +2006,40 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
 
     // 10. fsm_fishing
     if (name === 'fsm_fishing') {
-      if (!s0.hasFishingRod) {
-        return finish({ status: FSM_STATUS.PRECHECK_FAIL, code: 'NO_FISHING_ROD', summary: '背包没有鱼竿，无法钓鱼。', nextSuggestedFsm: 'fsm_shop_and_build', details: steps })
+      let curState = s0
+      if (!curState.hasFishingRod && curState.unreadMail > 0) {
+        // Self-heal: read unread mailbox letters using live Farm mailbox coordinates (works on Riverland, Standard, etc.)
+        if (curState.location && curState.location !== 'Farm') await callTool('travel_to', { location: 'Farm' })
+        const mb = curState.mailboxCoords || { x: 68, y: 16 }
+        const toRead = Math.min(4, curState.unreadMail)
+        for (let i = 0; i < toRead; i++) {
+          const mr = await callTool('interact', { x: mb.x, y: mb.y })
+          if (mr.isError || /^失败[：:]/.test(String(mr.text || '').trimStart())) break
+          if (/对话框|LetterViewer|菜单|当前界面/.test(mr.text)) {
+            await callTool('dialogue', {})
+            await callTool('close_menu', {})
+          }
+          const check = parseStardewState((await callTool('get_state', {})).text)
+          curState = check
+          if (curState.hasFishingRod || curState.unreadMail === 0) break
+        }
       }
-      if (s0.energy < 20) {
+      // Willy's Bamboo Pole is given during his Beach cutscene (Day 2+ 06:00-17:00), NOT attached to his letter.
+      const totalDayFish = (curState.year > 0 ? (curState.year - 1) * 112 : 0) + (curState.dayOfSeason || 0)
+      if (!curState.hasFishingRod && totalDayFish >= 2 && curState.hour >= 6 && curState.hour < 17) {
+        const goBeach = await callTool('travel_to', { location: 'Beach' })
+        if (!goBeach.isError) {
+          await drainCutsceneDialogue(callTool, 10)
+          curState = parseStardewState((await callTool('get_state', {})).text)
+        }
+      }
+      if (!curState.hasFishingRod) {
+        const unreadHint = curState.unreadMail > 0
+          ? `（邮箱仍有 ${curState.unreadMail} 封未读信件，坐标 ${curState.mailboxCoords ? `(${curState.mailboxCoords.x},${curState.mailboxCoords.y})` : '未知'}）`
+          : ''
+        return finish({ status: FSM_STATUS.PRECHECK_FAIL, code: 'NO_FISHING_ROD', summary: `背包没有鱼竿，无法钓鱼。${unreadHint}`, nextSuggestedFsm: 'fsm_shop_and_build', details: steps })
+      }
+      if (curState.energy < 20) {
         return finish({ status: FSM_STATUS.PRECHECK_FAIL, code: 'LOW_ENERGY', summary: `体力不足 (${s0.energy})，无法连钓。`, nextSuggestedFsm: 'fsm_end_day_sleep', details: steps })
       }
       if (s0.freeSlots < 4) {
@@ -1857,6 +2131,10 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
           details: steps,
         })
       }
+      if (mode === 'gift' && args.npc && !args.item) {
+        const gi = await callTool('gift_info', { npc: String(args.npc) })
+        return finish({ status: gi.isError ? FSM_STATUS.PARTIAL : FSM_STATUS.DONE, code: 'SOCIAL_BRIEF', summary: gi.text.slice(0, 200), details: steps })
+      }
       // auto mode
       const bd = await callTool('get_board', {})
       if (/今天是[^\n]*节|就是今天[^\n]*节|节日(?:开始|进行中)/.test(bd.text)) {
@@ -1864,8 +2142,9 @@ export async function runFsmSkill(name, args = {}, ctx = {}) {
         if (!fe.isError) await callTool('leave_festival', {})
         return finish({ status: fe.isError ? FSM_STATUS.PARTIAL : FSM_STATUS.DONE, code: 'AUTO_FESTIVAL', summary: fe.text.slice(0, 180), details: steps })
       }
-      const gi = await callTool('gift_info', {})
-      return finish({ status: FSM_STATUS.DONE, code: 'SOCIAL_BRIEF', summary: gi.text.slice(0, 200), details: steps })
+      // Avoid calling gift_info({}) without required npc parameter; return upcoming board brief instead.
+      const socialLines = bd.text.split('\n').filter(l => /节日|生日/.test(l)).slice(0, 6).join('；')
+      return finish({ status: FSM_STATUS.DONE, code: 'SOCIAL_BRIEF', summary: socialLines || '今日暂无节日或急需送礼的生日。', details: steps })
     }
 
     // 12. fsm_end_day_sleep

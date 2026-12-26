@@ -1,8 +1,15 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire, register } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { recallDesktopHistory } from './desktop-history.mjs'
+import { AuditLogger } from './agent-core/audit-logger.mjs'
+import { parseQqToolArguments, validateQqToolArgsAgainstSchema } from './agent-core/dispatch.mjs'
+import { buildAccessContext, evaluateToolGovernance, executeWithGovernance, getToolGovernance } from './agent-core/governance.mjs'
+import { createDefaultModelRegistry, routeModelForTask } from './agent-core/model-registry.mjs'
+import { authorizeLitePlannedTool, planLiteToolDecision } from './agent-core/policy.mjs'
+import { PersistentTaskStore } from './agent-core/task-store.mjs'
 import { BUILTIN_TOOLS } from './builtin-mcp.mjs'
 import { DEFAULT_SESSION_MAX_TOKENS, resolveGameResourcesDir, resolveWorkbuddyApiKey } from './config.mjs'
 import { buildRuntimeCapabilityBlock, loadMemories, readJsonSafe, syncPersonaAgentsMd, writeJsonAtomic } from './memory-store.mjs'
@@ -12,6 +19,278 @@ import { syncWorkspaceToolCatalog } from './tool-catalog.mjs'
 
 const TURN_CTX_START = '<!--airi-ctx:start-->'
 const TURN_CTX_END = '<!--airi-ctx:end-->'
+
+/**
+ * Shared Stage B Step 4 gate for headless lite tool calls:
+ * strictly parse JSON arguments and validate against the matching tool `inputSchema`
+ * before reaching `mcpHandler.callTool`.
+ */
+export function parseAndValidateLiteToolCall(tc, toolDefs = BUILTIN_TOOLS) {
+  const name = tc?.function?.name || 'unknown'
+  const parsed = parseQqToolArguments(tc?.function?.arguments)
+  if (!parsed.ok)
+    return { ok: false, name, error: parsed.error, detail: parsed.detail }
+  const def = Array.isArray(toolDefs) ? toolDefs.find(t => t?.name === name) : null
+  if (def?.inputSchema) {
+    const check = validateQqToolArgsAgainstSchema(parsed.args, def.inputSchema)
+    if (!check.ok)
+      return { ok: false, name, error: check.error, detail: check.detail }
+  }
+  return { ok: true, name, args: parsed.args }
+}
+
+/**
+ * Phase F unified tool execution gate for Headless lite turns:
+ *   dispatch (JSON + schema) -> policy (registered allowlist) -> governance (L0-L4 auth, timeout,
+ *   AbortSignal cancel, redacted audit event) -> task-store step tracking.
+ */
+export async function executeGovernedLiteToolCall(engine, {
+  sessionID,
+  traceId = '',
+  taskId = '',
+  tc,
+  registeredToolNames,
+  allowAllTools = false,
+  channel = 'studio',
+  conversationType = 'private',
+  verifiedActorId = null,
+  actorVerified = true,
+  ownerConfirmed = false,
+  confirmationToken,
+  signal,
+  timeoutMs,
+  toolDefs = BUILTIN_TOOLS,
+}) {
+  const checked = parseAndValidateLiteToolCall(tc, toolDefs)
+  const fnName = checked.name
+  const fnArgs = checked.ok ? checked.args : {}
+  const toolCallId = String(tc?.id || `tc_${randomUUID().slice(0, 8)}`)
+  const stepId = toolCallId
+  const configuredOwnerId = engine?.cfg?.qqOwnerId ?? null
+  // F-R2-02: NEVER default ownerId to `1`. When unconfigured, isOwner stays strictly false.
+  const accessContext = buildAccessContext({
+    verifiedActorId: verifiedActorId ?? (actorVerified && configuredOwnerId && channel === 'studio' ? configuredOwnerId : null),
+    configuredOwnerId,
+    actorVerified,
+    channel,
+    conversationType,
+  })
+  const convoObj = {
+    key: String(sessionID || channel || 'studio'),
+    type: conversationType === 'group' ? 'group' : 'private',
+    id: accessContext.actorId && /^\d+$/.test(accessContext.actorId) ? Number(accessContext.actorId) : 0,
+  }
+
+  const recordSideEffect = (state, note = '') => {
+    if (engine?.taskStore && taskId) {
+      engine.taskStore.setStepSideEffectState(taskId, stepId, state, note)
+    }
+  }
+
+  if (!checked.ok) {
+    engine?.recordAuditEvent?.({
+      traceId,
+      taskId,
+      toolCallId,
+      convoKey: convoObj.key,
+      toolName: fnName,
+      riskLevel: 'L3',
+      decision: 'denied',
+      reasonCode: checked.error,
+      durationMs: 0,
+      sideEffectState: 'not_started',
+    })
+    return {
+      ok: false,
+      name: fnName,
+      args: fnArgs,
+      resultText: JSON.stringify({ ok: false, error: checked.error, detail: checked.detail }),
+      out: null,
+      status: 'denied',
+      sideEffectState: 'not_started',
+    }
+  }
+
+  const auth = authorizeLitePlannedTool(fnName, registeredToolNames, allowAllTools)
+  if (!auth.allowed) {
+    engine?.recordAuditEvent?.({
+      traceId,
+      taskId,
+      toolCallId,
+      convoKey: convoObj.key,
+      toolName: fnName,
+      riskLevel: 'L3',
+      decision: 'denied',
+      reasonCode: 'TOOL_NOT_AUTHORIZED',
+      durationMs: 0,
+      sideEffectState: 'not_started',
+    })
+    return {
+      ok: false,
+      name: fnName,
+      args: fnArgs,
+      resultText: JSON.stringify({ ok: false, error: 'TOOL_NOT_AUTHORIZED', reason: auth.reason, detail: auth.error }),
+      out: null,
+      status: 'denied',
+      sideEffectState: 'not_started',
+    }
+  }
+
+  const descriptor = getToolGovernance(fnName)
+  const govCtx = {
+    convo: convoObj,
+    accessContext,
+    args: fnArgs,
+    confirmationToken,
+    requireBoundConfirmation: descriptor.riskTier === 'L4',
+    usedNonces: engine?.usedConfirmNonces,
+    ownerConfirmed: Boolean(ownerConfirmed),
+    traceId,
+    taskId,
+    toolCallId,
+  }
+
+  // F-R2-07: Pre-check authorization and synchronously persist pre-execution intent for L3/L4.
+  const preCheck = evaluateToolGovernance(fnName, govCtx)
+  if (!preCheck.allowed) {
+    const denyEvt = {
+      traceId,
+      taskId,
+      toolCallId,
+      convoKey: convoObj.key,
+      toolName: descriptor.name,
+      riskLevel: descriptor.riskTier,
+      decision: 'denied',
+      reasonCode: preCheck.reasonCode || preCheck.reason || 'DENIED',
+      durationMs: 0,
+      sideEffectState: 'not_started',
+    }
+    if (descriptor.riskTier === 'L3' || descriptor.riskTier === 'L4') {
+      engine?.auditLogger?.logCriticalSync?.(denyEvt) ?? engine?.recordAuditEvent?.(denyEvt)
+    }
+    else {
+      engine?.recordAuditEvent?.(denyEvt)
+    }
+    return {
+      ok: false,
+      name: fnName,
+      args: fnArgs,
+      resultText: JSON.stringify({ ok: false, error: 'TOOL_GOVERNANCE_DENIED', reason: preCheck.reason, reasonCode: preCheck.reasonCode, detail: preCheck.detail }),
+      out: null,
+      status: 'denied',
+      reasonCode: preCheck.reasonCode,
+      descriptor,
+      sideEffectState: 'not_started',
+    }
+  }
+
+  if (descriptor.hasSideEffect && (descriptor.riskTier === 'L3' || descriptor.riskTier === 'L4') && engine?.auditLogger) {
+    const intentWrite = engine.auditLogger.logCriticalSync({
+      traceId,
+      taskId,
+      toolCallId,
+      convoKey: convoObj.key,
+      toolName: descriptor.name,
+      riskLevel: descriptor.riskTier,
+      decision: 'intent',
+      reasonCode: 'PRE_EXEC_INTENT',
+      durationMs: 0,
+      sideEffectState: 'prepared',
+    })
+    if (!intentWrite.ok) {
+      return {
+        ok: false,
+        name: fnName,
+        args: fnArgs,
+        resultText: JSON.stringify({ ok: false, error: 'AUDIT_PERSIST_FAILED', reasonCode: 'AUDIT_PERSIST_FAILED' }),
+        out: null,
+        status: 'denied',
+        reasonCode: 'AUDIT_PERSIST_FAILED',
+        descriptor,
+        sideEffectState: 'not_started',
+      }
+    }
+    recordSideEffect('prepared', 'intent_persisted')
+  }
+
+  // Skip confirmation token re-consumption inside executeWithGovernance since preCheck already consumed it once.
+  const execGovCtx = {
+    ...govCtx,
+    confirmationToken: undefined,
+    requireBoundConfirmation: false,
+    ownerConfirmed: descriptor.riskTier === 'L4' ? true : Boolean(ownerConfirmed),
+  }
+
+  recordSideEffect('in_flight', 'calling_tool')
+  let sideEffectState = descriptor.hasSideEffect ? 'in_flight' : 'not_started'
+  const govResult = await executeWithGovernance(
+    fnName,
+    execGovCtx,
+    async () => await engine.mcpHandler.callTool(fnName, fnArgs),
+    {
+      signal,
+      timeoutMs,
+      onAudit: (evt) => {
+        const finalState = evt.status === 'ok'
+          ? (descriptor.hasSideEffect ? 'applied' : 'not_started')
+          : (evt.status === 'timeout' || evt.status === 'cancelled'
+              ? (descriptor.hasSideEffect ? 'unknown' : 'not_applied')
+              : (evt.status === 'denied' ? 'not_started' : 'unknown'))
+        sideEffectState = finalState
+        const rec = {
+          traceId,
+          taskId,
+          toolCallId,
+          convoKey: convoObj.key,
+          toolName: descriptor.name,
+          riskLevel: descriptor.riskTier,
+          decision: evt.status === 'ok' ? 'ok' : evt.status,
+          // F-R2-08: Never persist raw error.message / stack — only standardized reasonCode.
+          reasonCode: evt.status === 'ok' ? 'OK' : String(evt.status || 'ERROR').toUpperCase(),
+          durationMs: evt.durationMs,
+          sideEffectState: finalState,
+        }
+        if (descriptor.riskTier === 'L3' || descriptor.riskTier === 'L4') {
+          engine?.auditLogger?.logCriticalSync?.(rec) ?? engine?.recordAuditEvent?.(rec)
+        }
+        else {
+          engine?.recordAuditEvent?.(rec)
+        }
+      },
+    },
+  )
+
+  recordSideEffect(sideEffectState, govResult.status)
+
+  if (govResult.ok) {
+    return {
+      ok: true,
+      name: fnName,
+      args: fnArgs,
+      resultText: JSON.stringify(govResult.value),
+      out: govResult.value,
+      status: 'ok',
+      descriptor: govResult.descriptor,
+      audit: govResult.audit,
+      sideEffectState,
+    }
+  }
+
+  const errPayload = govResult.status === 'denied'
+    ? { ok: false, error: 'TOOL_GOVERNANCE_DENIED', reason: govResult.reason, detail: govResult.detail }
+    : { ok: false, error: `TOOL_${String(govResult.status).toUpperCase()}`, reason: govResult.status }
+  return {
+    ok: false,
+    name: fnName,
+    args: fnArgs,
+    resultText: govResult.status === 'error' ? String(govResult.reason) : JSON.stringify(errPayload),
+    out: null,
+    status: govResult.status,
+    descriptor: govResult.descriptor,
+    audit: govResult.audit,
+    sideEffectState,
+  }
+}
 function stripInjectedTurnContext(text) {
   return String(text || '').replace(new RegExp(`\\n*${TURN_CTX_START}[\\s\\S]*?${TURN_CTX_END}`, 'g'), '').trim()
 }
@@ -373,6 +652,26 @@ export class HeadlessEngine {
     this.sessionUnlockedTools = new Map()
     this.lastMcpServers = {}
     this.liteSessions = new Map()
+    this.liteAbortControllers = new Map()
+    this.activeTurnBySession = new Map()
+    this.usedConfirmNonces = new Set()
+    this.modelRegistry = createDefaultModelRegistry()
+    this.auditLogFile = cfg?.dataDir ? join(cfg.dataDir, 'agent-audit.jsonl') : null
+    this.auditLogger = new AuditLogger({
+      filePath: this.auditLogFile,
+      maxBytes: 20 * 1024 * 1024,
+      maxFiles: 10,
+      maxQueue: 4096,
+      flushIntervalMs: 250,
+      ringSize: 200,
+    })
+    // Single-writer constraint (F-R2-09): HeadlessEngine is the sole writer of `agent-tasks.json`.
+    this.taskStore = cfg?.dataDir ? new PersistentTaskStore(join(cfg.dataDir, 'agent-tasks.json')) : null
+    if (this.taskStore) {
+      const loaded = this.taskStore.load()
+      if (loaded.ok)
+        this.taskStore.recoverRunningTasks('engine_startup_recovery')
+    }
     this.livePort = cfg.port
     this.eventLoopStarted = false
     // Last time any streamed part of a turn arrived, per session. `runOpenCodeTurn`
@@ -1386,10 +1685,30 @@ export class HeadlessEngine {
     }
   }
 
-  async abort(sessionID) {
+  get recentAuditEvents() {
+    return this.auditLogger ? this.auditLogger.recent() : []
+  }
+
+  recordAuditEvent(evt) {
+    if (!evt || typeof evt !== 'object' || !this.auditLogger) return { ok: false, reasonCode: 'AUDIT_DISABLED' }
+    return this.auditLogger.log(evt)
+  }
+
+  async abort(sessionID, targetTaskId) {
     const id = this.resolveSessionID(sessionID)
     if (id) {
       this.aborted.add(id)
+      const active = this.activeTurnBySession.get(String(id))
+      if (active && (!targetTaskId || active.taskId === targetTaskId)) {
+        if (!active.ac.signal.aborted) {
+          this.taskStore?.requestCancel?.(active.taskId, 'abort_requested')
+          active.ac.abort()
+        }
+      }
+      const legacyAc = this.liteAbortControllers.get(String(id))
+      if (legacyAc && !legacyAc.signal.aborted && (!targetTaskId || active?.taskId === targetTaskId)) {
+        legacyAc.abort()
+      }
       this.resolveExecutionWaiter(id, { ok: false, interrupted: true })
     }
     if (this.engineType === 'opencode' && this.oc && id) {
@@ -1505,6 +1824,24 @@ export class HeadlessEngine {
 
   async runLiteTurn(sessionID, userText, channel = 'studio') {
     let liteModel = this.activeModel
+    const traceId = randomUUID()
+    const taskId = `lite_${traceId.slice(0, 8)}`
+    const routeMeta = routeModelForTask({
+      taskKind: channel === 'workspace' ? 'code_analysis' : 'chat',
+      requiresTools: true,
+    }, this.modelRegistry)
+    const ac = new AbortController()
+    this.liteAbortControllers.set(String(sessionID), ac)
+    this.activeTurnBySession.set(String(sessionID), { taskId, ac })
+    if (this.taskStore) {
+      const created = this.taskStore.createTask({
+        id: taskId,
+        goal: `${channel}_turn`,
+        ownerId: Number(this.cfg?.qqOwnerId || 0),
+        checkpoint: { traceId, model: liteModel, routeTier: routeMeta.selected?.tier || null, authorizationNote: routeMeta.authorizationNote },
+      })
+      if (created.ok) this.taskStore.transition(taskId, 'running', 'lite_turn_started')
+    }
     try {
       const history = this.loadLiteMessages(sessionID)
       const pack = ensurePersonaPack(this.cfg)
@@ -1543,11 +1880,19 @@ export class HeadlessEngine {
       const unlocked = this.sessionUnlockedTools.get(String(sessionID)) || new Set()
       this.sessionUnlockedTools.set(String(sessionID), unlocked)
       const baseAllowed = channel === 'workspace' ? LITE_WORKSPACE_CORE_TOOLS : LITE_STUDIO_CORE_TOOLS
+      const allowAllTools = process.env.AIRI_LITE_ALL_TOOLS === '1'
+      let registeredToolNames = new Set()
       const buildOpenAiTools = () => {
         const allTools = this.mcpHandler.listAllTools()
-        const visible = process.env.AIRI_LITE_ALL_TOOLS === '1'
-          ? allTools
-          : allTools.filter(t => baseAllowed.has(t.name) || unlocked.has(t.name))
+        registeredToolNames = new Set(allTools.map(t => String(t?.name ?? '')).filter(Boolean))
+        const { visibleTools: visible } = planLiteToolDecision({
+          activeModel: liteModel,
+          availableTools: allTools,
+          baseAllowed,
+          unlocked,
+          allowAllTools,
+          maxSteps: 8,
+        })
         return visible.map(t => ({
           type: 'function',
           function: {
@@ -1688,35 +2033,73 @@ export class HeadlessEngine {
         if (toolCalls.length === 0) break
 
         for (const tc of toolCalls) {
-          const fnName = tc.function?.name || 'unknown'
-          let fnArgs = {}
-          try { fnArgs = JSON.parse(tc.function?.arguments || '{}') } catch {}
-          this.broadcast(sessionID, { type: 'tool.start', id: tc.id, name: fnName, input: fnArgs })
-          let toolResultText = ''
-          let toolOk = true
-          try {
-            const out = await this.mcpHandler.callTool(fnName, fnArgs)
-            if (fnName === 'tool_index' && Array.isArray(out?.matchedNames)) {
-              for (const n of out.matchedNames) unlocked.add(String(n))
+          const stepId = String(tc?.id || `step_${randomUUID().slice(0, 8)}`)
+          if (this.taskStore) {
+            const taskRec = this.taskStore.tasks.get(taskId)
+            if (taskRec && !taskRec.steps.some(s => s.id === stepId)) {
+              taskRec.steps.push({
+                id: stepId,
+                title: String(tc?.function?.name || 'unknown'),
+                toolName: String(tc?.function?.name || 'unknown'),
+                status: 'running',
+                attempts: 0,
+                maxAttempts: 1,
+                idempotent: false,
+                sideEffectApplied: false,
+                updatedAt: Date.now(),
+              })
             }
-            toolResultText = JSON.stringify(out)
           }
-          catch (err) {
-            toolOk = false
-            toolResultText = err instanceof Error ? err.message : String(err)
+          const execRes = await executeGovernedLiteToolCall(this, {
+            sessionID,
+            traceId,
+            taskId,
+            tc,
+            registeredToolNames,
+            allowAllTools,
+            signal: ac.signal,
+            toolDefs: BUILTIN_TOOLS,
+          })
+          const fnName = execRes.name
+          const fnArgs = execRes.args
+          this.broadcast(sessionID, { type: 'tool.start', id: tc.id, name: fnName, input: fnArgs, traceId, taskId })
+          if (execRes.ok && fnName === 'tool_index' && Array.isArray(execRes.out?.matchedNames)) {
+            for (const n of execRes.out.matchedNames) unlocked.add(String(n))
           }
-          this.broadcast(sessionID, { type: 'tool.end', id: tc.id, name: fnName, ok: toolOk, text: toolResultText.slice(0, 2000) })
-          history.push({ role: 'tool', tool_call_id: tc.id, content: toolResultText })
-          promptMessages.push({ role: 'tool', tool_call_id: tc.id, content: toolResultText.slice(0, 6000) })
+          if (this.taskStore) {
+            this.taskStore.recordStepResult(taskId, stepId, {
+              status: execRes.ok ? 'completed' : 'failed',
+              sideEffectApplied: Boolean(execRes.ok && execRes.descriptor?.hasSideEffect),
+              idempotent: Boolean(execRes.descriptor?.idempotent),
+              ...(execRes.ok ? {} : { error: execRes.status }),
+            })
+          }
+          this.broadcast(sessionID, { type: 'tool.end', id: tc.id, name: fnName, ok: execRes.ok, text: execRes.resultText.slice(0, 2000), traceId, taskId })
+          history.push({ role: 'tool', tool_call_id: tc.id, content: execRes.resultText })
+          promptMessages.push({ role: 'tool', tool_call_id: tc.id, content: execRes.resultText.slice(0, 6000) })
         }
         this.saveLiteMessages(sessionID, history)
       }
-      this.broadcast(sessionID, { type: 'done', model: liteModel })
+      if (this.taskStore) {
+        if (ac.signal.aborted) this.taskStore.finalizeCancel(taskId, 'cancelled', 'aborted')
+        else this.taskStore.transition(taskId, 'completed', 'lite_turn_done')
+      }
+      this.broadcast(sessionID, { type: 'done', model: liteModel, traceId, taskId, routeTier: routeMeta.selected?.tier || null })
     }
     catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      this.broadcast(sessionID, { type: 'error', message: msg })
-      this.broadcast(sessionID, { type: 'done', model: liteModel, error: msg })
+      if (this.taskStore) {
+        if (ac.signal.aborted) this.taskStore.finalizeCancel(taskId, 'cancelled', 'aborted')
+        else this.taskStore.transition(taskId, 'failed', 'lite_turn_error')
+      }
+      this.broadcast(sessionID, { type: 'error', message: msg, traceId, taskId })
+      this.broadcast(sessionID, { type: 'done', model: liteModel, error: msg, traceId, taskId })
+    }
+    finally {
+      if (this.liteAbortControllers.get(String(sessionID)) === ac)
+        this.liteAbortControllers.delete(String(sessionID))
+      if (this.activeTurnBySession.get(String(sessionID))?.taskId === taskId)
+        this.activeTurnBySession.delete(String(sessionID))
     }
   }
 

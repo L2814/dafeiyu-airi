@@ -21,6 +21,7 @@ import {
   sanitizeNickname,
   selectAnchoredContextWindow,
   softenGroupStyleTics,
+  splitBubbles,
   splitInlineAtSegments,
   stripLeakedHeaderScaffolding,
   stripToolCallText,
@@ -519,5 +520,33 @@ describe('qq-protocol identity, topic isolation & wake discipline', () => {
     expect(softenGroupStyleTics('呜呜', recent)).toBe('呜呜')
     expect(softenGroupStyleTics('[语音] 呜 我来啦 🐳', recent)).toBe('[语音] 呜 我来啦 🐳')
     expect(softenGroupStyleTics('```ts\nconst x = "(｡･ω･｡) 🐳"\n```', recent)).toBe('```ts\nconst x = "(｡･ω･｡) 🐳"\n```')
+  })
+})
+
+describe('splitBubbles', () => {
+  it('keeps short replies in one trimmed bubble', () => {
+    expect(splitBubbles('  你好呀  ')).toEqual(['你好呀'])
+    expect(splitBubbles('')).toEqual([''])
+  })
+
+  it('splits long text without punctuation at the max boundary', () => {
+    const parts = splitBubbles('a'.repeat(600))
+    expect(parts).toEqual(['a'.repeat(280), 'a'.repeat(280), 'a'.repeat(40)])
+  })
+
+  it('prefers sentence-ending punctuation over a hard cut', () => {
+    const parts = splitBubbles(`${'x'.repeat(200)}。${'y'.repeat(200)}`)
+    expect(parts).toEqual([`${'x'.repeat(200)}。`, 'y'.repeat(200)])
+  })
+
+  it('prefers a newline when it lands past 40 percent of the limit', () => {
+    const parts = splitBubbles(`${'x'.repeat(150)}\n${'y'.repeat(300)}`)
+    expect(parts[0]).toBe(`${'x'.repeat(150)}\n`)
+    expect(parts.join('')).toBe(`${'x'.repeat(150)}\n${'y'.repeat(300)}`)
+  })
+
+  it('never cuts a UTF-16 surrogate pair in half', () => {
+    const parts = splitBubbles(`${'a'.repeat(279)}😀${'b'.repeat(10)}`)
+    expect(parts).toEqual(['a'.repeat(279), `😀${'b'.repeat(10)}`])
   })
 })

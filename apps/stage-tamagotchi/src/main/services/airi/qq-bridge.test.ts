@@ -229,7 +229,7 @@ describe('events and voice survive the projection', () => {
       sender: '仿身泪滴',
       text: '[拍一拍] 仿身泪滴 拍了拍 1612935900',
       kind: 'poke',
-      poke: { targetId: '1612935900', targetIsSelf: true, groupId: '200000002' },
+      poke: { targetId: '1612935900', targetIsSelf: true, groupId: '200000008' },
     })
     expect(message).not.toBeNull()
     expect(message?.kind).toBe('poke')

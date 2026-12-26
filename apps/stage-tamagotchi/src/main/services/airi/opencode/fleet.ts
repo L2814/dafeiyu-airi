@@ -310,22 +310,30 @@ export async function probeOneManagedGame(spec: ExecutorSpec): Promise<AgentOpen
   let online = false
   let summary = '未连接'
 
-  try {
-    const res = await fetch(`http://127.0.0.1:${spec.port}/health`, { signal: AbortSignal.timeout(1200) })
-    if (res.ok) {
+  const probeMcp = async (timeoutMs: number) => {
+    const mcpRes = await fetch(`http://127.0.0.1:${spec.port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (mcpRes.ok) {
       online = true
-      summary = (await res.text()).slice(0, 120) || '在线'
+      summary = 'MCP 服务在线'
+    }
+  }
+  try {
+    if (spec.id === 'stardew') {
+      await probeMcp(3000)
     }
     else {
-      const mcpRes = await fetch(`http://127.0.0.1:${spec.port}/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        signal: AbortSignal.timeout(1200),
-      })
-      if (mcpRes.ok) {
+      const res = await fetch(`http://127.0.0.1:${spec.port}/health`, { signal: AbortSignal.timeout(2000) })
+      if (res.ok) {
         online = true
-        summary = 'MCP 服务在线'
+        summary = (await res.text()).slice(0, 120) || '在线'
+      }
+      else {
+        await probeMcp(2500)
       }
     }
   }

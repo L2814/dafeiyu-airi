@@ -332,8 +332,8 @@ const qqForm = ref({
   httpUrl: 'http://127.0.0.1:3000',
   wsUrl: 'ws://127.0.0.1:3001',
   token: '',
-  selfId: '100000002',
-  ownerId: '100000001',
+  selfId: '100000001',
+  ownerId: '100000004',
   whitelistGroupsText: '',
   observeGroupsText: '',
   privateAllowListText: '',
@@ -1068,7 +1068,7 @@ onMounted(() => {
             <div class="mt-3.5 grid grid-cols-1 gap-3 border border-slate-100 rounded-2xl bg-[#fbfcff] p-4 text-xs md:grid-cols-2">
               <label class="flex flex-col gap-1">
                 <span class="text-slate-600 font-bold">群聊白名单（whitelistGroups · 逗号/换行分隔群号）</span>
-                <input v-model="qqForm.whitelistGroupsText" type="text" class="h-9 border border-slate-200 rounded-xl bg-white px-3 font-mono outline-none focus:border-sky-300" placeholder="200000003, 200000002">
+                <input v-model="qqForm.whitelistGroupsText" type="text" class="h-9 border border-slate-200 rounded-xl bg-white px-3 font-mono outline-none focus:border-sky-300" placeholder="200000002, 200000008">
               </label>
               <label class="flex flex-col gap-1">
                 <span class="text-slate-600 font-bold">只看不插嘴群（observeGroups · 仅 @ 时回复）</span>

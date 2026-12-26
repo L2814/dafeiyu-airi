@@ -5,6 +5,575 @@
 
 ---
 
+## [2026-12-25 19:27] — `antigravity`（方案 A 迭代闭环 Round 7：出站链路全收口与最终整合候选冻结）
+- **状态**：严格在物理隔离目录 `E:\airi-worktrees\phase-f-r5\` 内完成 `F-R7-01` ~ `F-R7-10` 全部开发与单次全量回归，生成独立 Staging 整合候选并**进入研发冻结（等待独立源码审查与 G2 24h 观察总结）**。**未合并至 `E:\airi` 生产目录、未重启任何 G2 现场服务、未发真实 QQ、未修改真实记忆库。**
+- **生产冻结校验**：**130 / 130 个冻结文件 `MISMATCHES=0`**；G2 进程 `76224` / `45128` / `112572` 原 PID **3/3** 在线、0 重启。
+- **交付成果**（均在隔离 worktree / `round-07/`）：
+  - `qq-outbound-gateway.ts`：新增 `rawSegments?`、`rawSegDigest` 指纹、`unknownHoldTimeoutMs` 有限等待解阻塞、`closedReplyIds` 跨重启持久化、`lateAfterClose`、`maxRecords`/`idempotencyRetentionMs`/`pruneHistory()`、损坏状态文件安全保护与旧 v1 状态兼容。
+  - `qq-onebot-transport.ts` / `qq-outbound-adapter.ts` / `qq-onebot.ts`：关闭网关重复限流（保留 `rateOk()` 为单一权威），将全部 6 个剩余发送入口（`sendText`/`sendVoice`/`sendImage`/`sendSticker`/`habitTick`/`reminderTick`）收口至 `sendSegmentsViaGateway`；静态扫描 `DIRECT_OB_SEND_LINES=1`（仅 `createOneBotOutboundTransport`，**0 旁路**）。
+  - `E:\airi\.tools\qa-loop\round-07\tool-risk-recheck.json`（复核 Round 6 新增 8 工具风险与权限边界；未扩新工具，维持 14/56，继续阻断 17 高危与 `web_fetch`）。
+  - `E:\airi\.tools\qa-loop\round-07\staging-out\qq-onebot.bundle.mjs`（`652,800 B`，SHA-256 `AC16D21924817D46676ABCDC91B427F11CBE3CB45D8D9E1351C547F63ABB9AE0`，`release-manifest-r7.json` 6/6 markers 全 `true`）。
+  - `qq-round7-integration.test.ts`（新增 **30/30** 场景，含真实 `createQqOnebotService` → 本地 HTTP Mock OneBot 5 条全链路 E2E；修复了 mock URL `?access_token=` 剥离、`R7-02` 切片边界与 `R7-09` 真实重复双发）。
+- **验证结果**：QQ **20/20 (292/292, `QQ_R7_EC=0`)**、Headless **25/25 (104/104, `HEADLESS_R7_EC=0`)**、`tsc` **`TSC_R7_EC=0`**、continuity **25/25 (`CONT_R7_EC=0`)**、Benchmark **21/21 (`regressed=false`, `BENCH_R7_EC=0`)**、`STAGING_R7_EC=0`、`FROZEN_R7_CHECKED=130 MISMATCHES=0`。
+
+---
+
+## [2026-12-25 19:17] — `antigravity`（方案 A 迭代闭环 Round 6：Outbound Adapter 接入 + 8 工具扩面 + 来源治理）
+- **状态**：严格在物理隔离目录 `E:\airi-worktrees\phase-f-r5\` 内完成 `F-R6-01` ~ `F-R6-10` 开发与单次全量回归。**未合并至 `E:\airi` 生产目录、未重启任何 G2 现场服务、未发真实 QQ、未删除/合并真实记忆。**
+- **生产冻结校验**：扩充至 **130 个文件**（含 `tools\airi-lifecycle.ps1`），**`MISMATCHES=0`**；G2 进程 `76224`/`45128`/`112572` 原 PID 0 重启。
+- **交付成果**（均在隔离 worktree）：
+  - `qq-onebot-transport.ts`、`qq-outbound-adapter.ts`（OneBot11 HTTP/action 协议映射、segments、业务适配器），收口 `OB-08`（`askOwnerTool`）与 `OB-09`（`handleOwnerHabitCheckIn`）直调旁路（静态扫描确认其余 2 处为 `habitTick`/`reminderTick`）。
+  - `qq-outbound-gateway.ts`：新增 `requestFingerprint` 冲突绑死（`IDEMPOTENCY_KEY_PAYLOAD_CONFLICT`）、多段消息双层标识（`replyId`/`partId`/`partIndex`/`attemptId`）与 `dispatchMultiPartReply`（部分成功挂起后续段）。
+  - `qq-governance-adapter.ts`：治理试点从 **6 → 14**（`25.0%` of 56：新增 3 L0 + 5 L1），17 高危工具继续硬阻断。
+  - `memory-schema.{mjs,d.mts}` / `memory-store.mjs`：新增 `buildMemoryProvenance` 与 `PROVENANCE_STATUSES`；修正 `179` 条语义为 `owner_scope_declared`。
+  - `qq-outbound-r6.test.ts`（新增 **42/42** 场景：真实 `node:http` OneBot mock、真实子进程 `exit(137)` 崩溃恢复、多段部分成功、8 工具扩面、来源与跨 scope 防合并）。
+  - `E:\airi\.tools\qa-loop\round-06\dup-memories-analysis.json`（快照已删零写入：`15,327` 条 / `868` 组重复：`same_event=0`、`diff_time=852`、`diff_scope=16` 严禁自动合并）。
+- **验证结果**：QQ **19/19 (262/262, `EC=0`)**、Headless **单次 25/25 (104/104, `EC=0`)**、`tsc` **`EXIT=0`**、`memory-schema.d.mts` **`EXIT=0`**、continuity **25/25 (`EC=0`)**、Benchmark **21/21 (`regressed=false`, `EC=0`)**、`DUP_EC=0`。
+
+---
+
+## [2026-12-25 18:59] — `antigravity`（方案 A 迭代闭环 Round 5：`5B` Outbound Gateway 物理隔离原型 + `5C` Phase G 进阶离线核查）
+- **状态**：严格在物理隔离目录 `E:\airi-worktrees\phase-f-r5\` 内完成 `F-R5-01` ~ `F-R5-10` 开发与全量验证。**未合并至 `E:\airi` 生产目录、未重启任何 G2 现场服务、未发真实 QQ、未修改真实记忆库。**
+- **生产冻结校验**：开发前后核对 `E:\airi` 生产静态文件与 `C:\tmp\airi-qq-onebot\config.json` 共 **129 项，`MISMATCHES=0`**；G2 进程 `76224`/`45128`/`112572` 原 PID 连续运行 0 重启。
+- **交付成果**：
+  - `E:\airi\.tools\qa-loop\round-05\outbound-inventory.json`（盘点全部 10 条实际 QQ 出站路径 `OB-01`~`OB-10`，识别 2 处直调 `obApi('send_private_msg')` 旁路：`7638`/`7713`）。
+  - `E:\airi-worktrees\phase-f-r5\apps\companion\src\main\qq\qq-outbound-gateway.ts`（确定性零 LLM：10 态状态机、可信权限隔离、幂等去重、超时/失包/无效回执进 `unknown` 禁盲目重发、迟到回执对账、重启 `sending→unknown` 崩溃恢复、优先级队列与同会话严格 FIFO、双层限流）。
+  - `E:\airi-worktrees\phase-f-r5\apps\companion\src\main\qq\qq-outbound-gateway.test.ts`（6 大类 **32/32** 场景通过）。
+  - `E:\airi\.tools\qa-loop\round-05\phase-g-advanced-audit.json`（只读快照已删、零写入：总 `15,307` 条、`missingScope=15,128`、已有 `scope=179` 全部 `owner`/`headless`/`semantic` 且 `hasSourceConvo=0/179`、`unexpectedOverwriteCount=0`、`duplicateIdKeys=0`、`duplicateContentGroups=866`、ID/内容/扩展字段保留率全 **100%**）。
+- **验证结果**：QQ **18/18 (220/220, `EC=0`)**、`tsc` **`EXIT=0`**、Headless **25/25 (104/104)**、continuity **25/25 (`EC=0`)**、Benchmark **21/21 (`regressed=false`, `EC=0`)**、`PG_ADV_EC=0`。
+
+---
+
+## [2026-12-25 17:01] — `antigravity`（方案 A 迭代闭环 Round 4 **`G2` 现场灰度部署上线 + `T+0` 冒烟通过**）
+- **状态**：经主人明确批准，已上线冻结候选 `phase-f-r4-g2`（**进入 24 小时版本冻结观察窗口至 `2026-12-26 17:00`，暂停功能开发与记忆迁移**）。
+- **现场变更**：
+  - `C:\tmp\airi-qq-brain` ACL 已通过 `acl-hardening.ps1` 收紧（`ACL_APPLY_EC=0`）：仅 `HOSINONYA\PC` / `BUILTIN\Administrators` / `NT AUTHORITY\SYSTEM` 全控；新生成的 `.audit-hmac.key` 自动继承紧权限。
+  - `apps/companion/out/main/index.js` 经 `deploy-canary.ps1 -GovernanceMode owner_canary` 原子替换为 `F100128DEE03B0C1C2F338BCE1C9BF33AAF19BACFC7624F68F5E6DFDF4F13371`（`892,192 B`）；备份完整保留于 `E:\airi\.tools\qa-loop\round-04\live-backup\out\`（`AED10297...963B`）。
+  - 传入环境变量：`AIRI_QQ_GOVERNANCE_MODE=owner_canary`、`AIRI_QQ_CANARY_SAFETY_GATE=1`、`AIRI_QQ_ALLOW_DANGEROUS_LEGACY=0`、`AIRI_QQ_DENY_UNCLASSIFIED=1`、`AIRI_QQ_WEB_FETCH_ENABLED=0`。
+- **`T+0` 冒烟验证**：`KEEPER_COUNT=1`（`76224`）、`COMPANION_PROCS=1`（`45128`）、`HEADLESS_PROCS=1`（`112572`）；6 个 HTTP 端口（`18810`/`18800`/`8931`/`8932`/`8933`/`9223`）全 `200`、3 个 TCP 端口（`7863`/`7864`/`9880`）全 `True`；双 Electron 窗口挂载、`svc-tts.err.log=0B`、真实记忆库未迁移（`missingScope=15,128` 未变）、`16:59:13` 自然 QQ 群消息 `reply-done` 正常；`qq-agent-audit.jsonl` 尚未触发试点工具（`not_exercised`）。
+- **回滚命令**：`powershell -File E:\airi\.tools\qa-loop\round-04\rollback-canary.ps1`（属 Companion 局部回滚）。
+
+---
+
+## [2026-12-25 16:46] — `antigravity`（方案 A 迭代闭环 Round 4 `G2-Preflight`：`F-R4-G2-01` ~ `09`）
+- **状态**：已完成主人批准的 `G2-Preflight` 隔离准备包。**未覆盖线上 `apps/companion/out/main/index.js`、未修改生产 ACL、未重启现场服务、未发真实 QQ、未动真实记忆库。**
+- **涉及文件与交付**：
+  - `qq-governance-adapter.ts` / `qq-tool-dispatch.ts`：新增独立 **Canary Safety Gate**（先于新旧分支执行，硬阻断 `17` 个高危旧工具与未知工具，放行 `40` 个低风险/已治理工具含 `qq_tool_index`）；新增 `HARD_DENY_NO_SHADOW_DOWNGRADE` 杜绝 `shadow`/`owner_canary` 权限降级。
+  - `qq-onebot.ts`：新增 `resolveAndValidatePublicHost`（逐跳校检全部 DNS A/AAAA 记录）、`AIRI_QQ_WEB_FETCH_ENABLED=0` 开关与 `untrustedNotice` 警示。
+  - `qq-entry-e2e.test.ts`：扩充至 8/8（新增 57 项 Canary Gate 全覆盖 + DNS/多记录/非 HTTP 重定向/kill-switch SSRF 单测）。
+  - `E:\airi\.tools\qa-loop\round-04\`：`release-manifest.json`（完整 64 位 SHA-256，最终 Staging `main/index.js`: `F100128D...13371`，`892,192 B`；完整备份 `live-backup/out/` 共 8 文件）、`acl-hardening.ps1`、`deploy-canary.ps1`、`rollback-canary.ps1`、`verify-canary.ps1`、`observation-plan.json`（修复了 `-WhatIf` 实测抓出的 PS 5.1 `Get-FileHash` 与 `${TargetDir}:` 细节，并修正 CDP `/json/version` 探针）。
+- **混合版本兼容性事实**：`airi-lifecycle.ps1` 由 Companion 拉起 `headless-server`（从源码直接加载），故 G2 重启 Companion 时 Headless 会自动加载已修复的 `audit-logger.mjs` 与 `memory-schema.mjs`（零 RPC 破坏、审计文件隔离）。
+- **验证结果**：`STAGING_BUILD_G2P_EC=0`、`TSC_QQ_G2P_EC=0`、Headless **25/104 (`EC=0`)**、QQ **17/188 (`EC=0`)**、continuity **25/25 (`EC=0`)**、Benchmark **21/21 (`regressed=false`, `EC=0`)**、`RB_WHATIF_EC=0` / `DEP_WHATIF_EC=0` / `ACL_WHATIF_EC=0` / `VERIFY_EC=0`（线上基线 `KEEPER_COUNT=1`、6 端口全 `HTTP 200`）。
+
+---
+
+## [2026-12-25 16:35] — `antigravity`（方案 A 迭代闭环 Round 4 G1：4A～4C + Phase G 离线记忆迁移演练）
+- **状态**：已完成主人批准的 **G1（隔离开发、Staging 构建、备份与回滚演练）+ Phase G（离线副本 Dry-run）**。**未覆盖线上 `apps/companion/out/main/index.js`、未重启现场服务、未发真实 QQ、未修改真实 15,224 条记忆库（SHA-256 前后一致）。**
+- **涉及文件与关键修复**：
+  - `E:\airi\apps\headless-server\src\prompt-orchestration.d.mts`（新建）、`qq-onebot.ts`（`Buffer`→`Uint8Array`）、`qq-tool-dispatch.ts`（`farmControl.call` 签名 + `async qq_tool_index`）、`C:\tmp\airi-qq-onebot\tsconfig.qq-check.json`（补 `vitest` 类型映射）→ **`tsc qq-check EXIT=0`**。
+  - `qq-onebot.ts`：加固 `isPrivateHost`（IPv6 ULA/link-local/`::`/`::ffff:`/`100.64/10`/尾部点号）+ `webFetchTool` 改为 `redirect: 'manual'` 逐跳校检（最多 3 跳）+ `resultTrustLevel: 'untrusted_external'` + `stop()` 关闭 `qqGovernanceAdapterInstance`。
+  - `qq-governance-adapter.ts`：补齐漏记的 8 个 `okm_*`/`cwagent_*` 工具（清单升至 **56 工具：6 `governed` / 50 `legacy_restricted`**）；新增四态灰度开关 `disabled/shadow/owner_canary/enforced`（支持 `AIRI_QQ_GOVERNANCE_MODE`，默认 `owner_canary`）。
+  - `audit-logger.mjs`：`loadOrCreatePersistentHmacKey` 改用 `flag: 'wx'` 互斥创建 + `EEXIST` 重读校验，绝不静默覆盖损坏密钥。
+  - `memory-schema.mjs`：**Phase G 实测抓出并修复真实丢字段 Bug**（`migrateLegacyMemoryRecord` 改为 `{ ...legacy, ...base }`，`1,105` 条含扩展字段记录保留率 **`8.69%` → `100%`**）。
+  - `qq-entry-e2e.test.ts`（新建 6 条：真实 `createQqOnebotService()` WS 消息入口端到端、SSRF 302 阻断、群友 `perm-denied`、四态灰度零双执行、损坏 HMAC 密钥防覆盖）。
+  - 证据与产物：`E:\airi\.tools\qa-loop\round-04\`（`staging-out/`、`staging-manifest.json`、`live-backup/`、`rollback-rehearsal/`、`memory-dryrun/dryrun-report.json`，临时快照副本已清理）。
+- **验证结果**：
+  - `tsc qq-check`：**`EXIT=0`**；`node --check` + 全部 `.d.mts` `tsc --strict`：**`EC=0`**。
+  - Headless 隔离全量 vitest：**25 files / 104 tests passed (9.58s, `EXIT=0`)**。
+  - Companion QQ 隔离全量 vitest：**17 files / 186 tests passed (1.62s, `EXIT=0`)**。
+  - `context-continuity.test.mjs`：**25/25 passed (`EXIT=0`)**；Benchmark CLI：**21/21 passed (`regressed=false`, `EXIT=0`)**。
+  - Staging 构建：`886,774 B`（SHA256 `BD7CC909...607A`，线上 `AED10297...963B` 未动），回滚演练精确一致。
+  - Phase G Dry-run：15,224/15,224，ID/内容/扩展字段保留率全 **100%**，`idempotentExact=true`，非主人零泄漏，原库 SHA-256 前后一致。
+- **G2 部署前已知待办**：① 收紧 `C:\tmp\airi-qq-brain` 下 `.audit-hmac.key` 的 Windows ACL 继承（当前继承 `Users:(RX)` / `Authenticated Users:(M)`）；② 如实声明 `smarthome_control`/`okm_*`/`cwagent_*` 仍受旧 `isOwnerPrivate` 保护、未迁入新适配层。
+
+---
+
+## [2026-12-25 16:23] — `antigravity`（方案 A 迭代闭环 Round 3：QQ OneBot 最小治理接入与前置安全补强）
+- **状态**：已完成 `F-R3-01` ~ `F-R3-14` 隔离开发与全量回归验证（未构建上线 `out/main`、未重启现场服务、未发真实 QQ、未动真实记忆库、未接入 QQ `PersistentTaskStore`、未启用 QQ L4 执行；报告自动发往 ChatGPT「改进建议回顾」，Round 4 开工前保持硬刹车等主人确认）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\audit-logger.{mjs,d.mts}`（新增 `runtime`/`entrypoint`/`instanceId`/`policyVersion`/`hashKeyVersion`/`turnId`/`attemptId`、`hashScopedIdentifier`、`loadOrCreatePersistentHmacKey` 及 `readonly hmacKey` 类型声明）。
+  - `E:\airi\apps\headless-server\src\agent-core\task-store.{mjs,d.mts}`（新增 `recordLateSideEffectEvidence`，保留终态 `task.state` 同时记录迟到外部副作用对账回执）。
+  - `E:\airi\apps\headless-server\src\agent-core\governance.mjs`（补登记 `qq_list_events` → L1、`qq_note_event` → L2）。
+  - `E:\airi\apps\companion\src\main\qq\qq-governance-adapter.ts`（新建薄适配层：48 工具 `QQ_TOOL_MIGRATION_MANIFEST`、`6` 试点工具 `web_search/web_fetch/tasks_list/reminder_list/qq_note_event/qq_list_events`、可信身份转换且群管理不提权、资源级 `targetOwnerId`/`targetConvoKey` 校验、L4 硬禁、独立 `qq-agent-audit.jsonl`、`enabled:false` 返回 `GOVERNANCE_UNAVAILABLE`）。
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-dispatch.ts`、`qq-onebot.ts`（最小接线：可选 `governanceAdapter`、可信 actor 解析、`runQqToolLoop` 传入 `traceId`/`turnId` 与懒加载适配层单例）。
+  - `E:\airi\apps\companion\src\main\qq\qq-governance-adapter.test.ts`（新建 7 条测试：48 工具清单、完整身份矩阵、6 试点工具 L0/L1/L2 与资源级拒止、L4/非试点/回滚开关拒止、跨重启 HMAC 稳定性与隔离审计文件、`recordLateSideEffectEvidence`、双回合 Scripted LLM 端到端模拟）。
+  - `E:\airi\.tools\qa-loop\round-03\report-to-chatgpt.md`、`LOOP_PROTOCOL.md`。
+- **验证结果**（证据：`E:\airi\.tools\qa-loop\round-03\`）：
+  - `node --check`（15 `agent-core/*.mjs` + `engine.mjs`）：**16/16 EXIT=0**；`tsc --strict`（14 `agent-core/*.d.mts`）：**14/14 EXIT=0**。
+  - `tsc qq-check`：**0 新增错误**（`qq-governance-adapter.ts` 0 错误，仅保留 4 个既有历史错误 + 1 个 `.ignored` 声明）。
+  - Headless 隔离全量 vitest：**25 files / 104 tests passed (12.40s, EXIT=0)**。
+  - Companion QQ 隔离全量 vitest：**16 files / 180 tests passed (1.14s, EXIT=0)**。
+  - `context-continuity.test.mjs`：**25/25 passed (193ms, EXIT=0)**；Benchmark CLI（`phase-f-r3` vs `baseline`）：**21/21 passed (100.0%, 235ms, `regressed=false`, EXIT=0)**。
+- **回退方式**：还原 `audit-logger.{mjs,d.mts}`、`task-store.{mjs,d.mts}`、`governance.mjs`、`qq-tool-dispatch.ts`、`qq-onebot.ts`，删除 `qq-governance-adapter.{ts,test.ts}` 与本条 CHANGELOG。
+
+---
+
+## [2026-12-25 16:07] — `antigravity`（方案 A 迭代闭环 Round 2：Phase F 方案 C+ 可靠性与安全强化）
+- **状态**：已完成 `F-R2-01` ~ `F-R2-10` 隔离开发与全量验证（未构建上线、未重启现场服务、未发真实 QQ、未动真实记忆库、未提前接 QQ/OpenCode 主路径；报告待用户确认后发往 ChatGPT「改进建议回顾」）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\governance.{mjs,d.mts}`（新增 `buildAccessContext` fail-closed 无 `ownerId||1` 回退、`issueOwnerConfirmationToken` / `consumeOwnerConfirmationToken` 绑定一次性凭证、`auditGovernanceCoverage`、`executionSemantics`/`retryPolicy` 元数据）。
+  - `E:\airi\apps\headless-server\src\agent-core\task-store.{mjs,d.mts}`（新增 7 态副作用状态机含 `unknown`、`requestCancel`/`finalizeCancel` 细分取消结果、`in_flight` 崩溃恢复转 `unknown` 禁盲目重试）。
+  - `E:\airi\apps\headless-server\src\agent-core\audit-logger.{mjs,d.mts}`（新增零依赖异步有界队列 4096、20MB×10 轮转、L3/L4 `logCriticalSync`+`fsyncSync`、严格白名单 Schema、标准化 `reasonCode`、独立密钥 `HMAC-SHA256` `conversationHash`）。
+  - `E:\airi\apps\headless-server\src\engine.mjs`（移除 `ownerId||1`、L4 强制绑定一次性凭证、高风险写审计失败直接拒止、`AbortController` 改由 `activeTurnBySession` 绑定 `taskId` 防误取消新回合、明确 `agent-tasks.json` 单写入者约束）。
+  - `E:\airi\apps\headless-server\src\engine-agent-core.test.ts`（升级为绑定确认凭证与重放拦截验证）、`E:\airi\apps\headless-server\src\engine-fault-injection.test.ts`（新增 5 组故障注入：41/41 覆盖率、fail-closed 与凭证篡改/过期/重放、真实子进程 `exit(137)` 崩溃恢复转 `unknown`、取消隔离与终态防迟到覆写、审计轮转/队列满/高风险失败拒止/零泄漏）。
+  - `E:\airi\.tools\qa-loop\round-02\report-to-chatgpt.md`、`LOOP_PROTOCOL.md`。
+- **验证结果**（证据：`E:\airi\.tools\qa-loop\round-02\`）：
+  - `agent-core/*.mjs` + `engine.mjs` `node --check`：**16/16 EXIT=0**；`agent-core/*.d.mts` `tsc --strict`：**14/14 EXIT=0**。
+  - Headless 隔离全量 vitest：**25 files / 104 tests passed**（`9.96s`，无 `bad port`）。
+  - `context-continuity.test.mjs`：**25/25 passed (180ms, EXIT=0)**。
+  - Benchmark CLI（`phase-f-r2` vs `baseline`）：**21/21 passed (100.0%, 233ms, `regressed=false`, EXIT=0)**。
+- **回退方式**：还原 `governance.{mjs,d.mts}`、`task-store.{mjs,d.mts}`、`engine.mjs`、`engine-agent-core.test.ts`，删除 `audit-logger.{mjs,d.mts}`、`engine-fault-injection.test.ts` 与本条 CHANGELOG。
+
+---
+
+## [2026-12-25 15:52] — `antigravity`（方案 A 迭代闭环 Round 1：Phase F `engine.mjs` 真正接入 `agent-core`）
+- **状态**：本轮已完成隔离开发与全量验证（未构建上线、未重启现场服务、未发真实 QQ、未动真实记忆库；进入刹车状态，报告待发送至 ChatGPT「改进建议回顾」并等待用户确认 Round 2）。
+- **涉及文件**：
+  - `E:\airi\.tools\qa-loop\LOOP_PROTOCOL.md`、`E:\airi\.tools\qa-loop\round-01\report-to-chatgpt.md`（新建方案 A 人工确认刹车协议与脱敏报告）。
+  - `E:\airi\apps\headless-server\src\agent-core\governance.mjs`（补齐 `BUILTIN_TOOLS` 全部 41 个真实工具 L0–L4 分级，未知工具继续 fail-safe `L3 + requiresOwnerConfirm:true`）。
+  - `E:\airi\apps\headless-server\src\engine.mjs`（新增并导出 `executeGovernedLiteToolCall`；`HeadlessEngine` 接入 `model-registry`、`PersistentTaskStore` 启动恢复、`AbortController` 取消、`recordAuditEvent` 脱敏 JSONL 审计与全链路 `traceId`/`taskId`）。
+  - `E:\airi\apps\headless-server\src\engine-agent-core.test.ts`（新增 3 条集成测试：L4 未确认拦截/确认放行/审计脱敏、启动崩溃恢复+取消+超时、畸形 JSON 拦截）。
+- **验证结果**（证据：`E:\airi\.tools\qa-loop\round-01\`）：
+  - `node --check`：`governance.mjs`、`engine.mjs` 均 EXIT=0。
+  - Headless 隔离全量 vitest：既有 **23 files / 96 tests passed** + 新增 `engine-agent-core.test.ts` **3/3 passed (80ms)**，合计 **24 files / 99 tests passed**（首跑新测试类名误写 `AiriEngine`→`HeadlessEngine` 修正后全绿）。
+  - `context-continuity.test.mjs`：**25/25 passed (250ms, EXIT=0)**。
+  - Benchmark CLI（`phase-f-r1` vs `baseline`）：**21/21 passed (100.0%, 259ms, `regressed=false`, EXIT=0)**。
+- **回退方式**：还原 `governance.mjs`、`engine.mjs` 改动，删除 `engine-agent-core.test.ts` 与本条 CHANGELOG。
+
+---
+
+## [2026-12-25 13:17] — `antigravity`（修复 QQ 表情包误发/冷却偷换图并重新部署上线）
+- **根因证据**（`C:\tmp\airi-qq-brain\qq-exchanges.jsonl` 最近统计：`{ auto: 3, sent: 3, byId: 0, byAutoFallback: 3 }`）：
+  - **100% 误发来自 `sticker-auto`**：大模型一张表情包都没选，`qq-onebot.ts:3523-3532` 却按 `65%` 私聊 / `50%` 群聊概率调用 `inferCompanionStickerHint` 盲猜关键词硬塞图（自称“大肥鱼”→ 强制甩出“大肥鱼思考中装傻”/“蓝大肥鱼被追问压力大”；说“确实”→ 强制甩出“猫揣手手围观看戏”）。
+  - **冷却偷换图**：`qq-onebot.ts:4255-4262` 在选中的 `stickerId` 冷却中时，拿其外貌描述去模糊搜另一张图，容易情绪错配。
+  - **提示词过度催发**：`QQ_RULES` / `stickerPromptBlock()` 曾要求“约 1/3–1/2 回复都带一张、不用追求 100% 对口”。
+  - 核查确认 `sticker-curated.json` 38/38 ID 精确命中且无尾 8 位冲突，描述本身准确。
+- **修复内容**（`E:\airi\apps\companion\src\main\qq\qq-onebot.ts`）：
+  - 移除 `sticker-auto` 随机关键词硬塞分支。
+  - `sendSticker` 遇指定 `stickerId` 冷却或不存在时记录 `sticker-skipped-cooldown-or-missing` 并直接跳过，不再按外貌词偷换。
+  - 收紧 `QQ_RULES`、人设提醒与 `stickerPromptBlock()` 文案：仅在语境与适用时机真的吻合时带精确 `[[sticker:8位ID]]`，拿不准一律不发。
+- **验证与部署**（备份与构建目录：`E:\airi\.tools\qa-sticker-fix\`）：
+  - Companion QQ 全量 vitest：**15 files / 173 tests passed**（`1.09s`）；`tsc qq-check` 零新增错误。
+  - 隔离构建：`BUILD_EC=0`、`node --check EXIT=0`、`836.33 kB`、`HAS_SKIP=True`、`HAS_STICKER_AUTO_IN_BUNDLE=False`，原子替换至 `apps/companion/out/main/index.js`（SHA256 `AED102...963B`）。
+  - 经 `tools\airi-lifecycle.ps1 -Action start` 拉起全栈（`keeper=88432`，`13:16:05 status=ready`，6 个 HTTP 端口全 `200`）；同步验证了冷启动下 `bootWarmup()` 自动完成全部 GSV 场景预热（`649–1089ms`）与 `94` 条常驻缓存。
+- **回退方式**：用 `E:\airi\.tools\qa-sticker-fix\backup\index.js.bak` 覆盖 `apps/companion/out/main/index.js` 并重启。
+
+---
+
+## [2026-12-25 12:32] — `antigravity`（修复桌面首句误切 Edge TTS 与 QQ 垫话/拆碎语音问题）
+- **问题定位**：
+  1. **桌面首句切 Edge TTS**（`12:27:05` 日志）：`sapi-tts-server.mjs` 的 `bootWarmup()` 在 `1.5s` 时仅试一次预热，彼时 GSV 仍在加载 CUDA，11 个场景全 `skipped: fetch failed` 且永不重试；用户首句承担冷启动 CUDA graph 编译超过 `GSV_FIRST_BYTE_MS=8000`（`8400ms`），触发 `falling back to edge-tts`（后续第 2/3/4 句排队 `8s/15s/18s` 才出 `tribbie`）。
+  2. **QQ 先发两句无意义垫话再接话**：`C:\tmp\airi-qq-onebot\config.json` 中 `voicePolicy.openerInjection: true` + `splitFirst: true` 在缓存未命中时强制注入开场白（`嗯嗯/好呀/让我想想/我看一下/辛苦啦` 等）并将正文拆成多截发送。
+- **修复内容**（备份于 `E:\airi\.tools\qa-voice-ux-fix\`）：
+  - **QQ 热配置**：`C:\tmp\airi-qq-onebot\config.json` 将 `voicePolicy.splitFirst`、`voicePolicy.openerInjection` 均改为 `false`（`qq-onebot.ts` 按 `mtime` 热加载，即时生效，未改其他字段）。
+  - **桌面端 TTS**：`C:\Users\PC\Documents\deepseek-harness\default-workspace\sapi-tts-server.mjs` 新增 `waitForGsvReady(90_000, 2000)`，确认 `:9880` 就绪后再逐场景 `warmGsvVoice`（且遇 `userActive > 0` 自动避让）；默认 `GSV_FIRST_BYTE_MS` 从 `8000` 调整至 `15_000`。
+- **验证结果**：
+  - `node --check` `EXIT=0`；仅平滑重启 `tts`（`:8931`，新 PID `93448`，`HTTP 200`）。
+  - `svc-tts.out.log` 实测确认所有场景真实预热成功：`default 1578ms`、`cheer 1368ms`、`comfort 1614ms`、`playful 1533ms`、`explain 1574ms`、`solemn 1550ms`、`surprise 1805ms`、`sad 1631ms`（`svc-tts.err.log` **零报错**）。
+- **回退方式**：用 `E:\airi\.tools\qa-voice-ux-fix\{qq-config.json.bak,sapi-tts-server.mjs.bak}` 分别覆盖还原并重载 `tts`。
+
+---
+
+## [2026-12-25 12:11] — `antigravity`（修复 GPT-SoVITS 24s 低电平尾噪漏裁与 `drag guard` 兜底顺序 Bug）
+- **问题**：用户反馈重启后大肥鱼发出十几秒噪声。排查定位为两条独立叠加缺陷（非阶段 B–E 代码引起）：
+  1. `trimGsvPcmSilence` 原先按单采样点峰值 `-45 dBFS`（≈`0.0056`）倒序裁剪，被 GPT-SoVITS 尾噪中的单点毛刺（`peak 0.01–0.02`）拦住，导致 22–23s 低电平底噪（`RMS 0.001–0.002`）整段漏裁并入库缓存（扫描全量 412 个 WAV 共查出 2 条 `24.46s` 中毒文件）。
+  2. `streamGsv` 中 `gsv drag guard` 的 `if / else if` 顺序写反（先判断 `bestNow.speechMs < speechMs`，跳过了 `bestNow.speechMs > dragLimit * 2.0` 的降级兜底），实测静默重测时 3 抽 `12.33s / 16.43s / 23.55s` 仍被错误放行并缓存 `12.33s`。
+- **修复文件**：`C:\Users\PC\Documents\deepseek-harness\default-workspace\sapi-tts-server.mjs`（备份于 `E:\airi\.tools\qa-tts-tail-fix\sapi-tts-server.mjs.bak`）
+  - `trimGsvPcmSilence` 改为 20ms 滑窗 RMS（`-40 dBFS`，`leadMs=40`, `tailMs=120`）。
+  - `streamGsv` 将 `if (bestNow && bestNow.speechMs > dragLimit * 2.0) return false` 移至 `bestNow.speechMs < speechMs` 之前，确保 3 抽全严重拖长时必定降级。
+  - 备份并移除两条 `24.46s` 中毒缓存 WAV（`f04a0d7f...`、`4967055a...`）。
+- **验证结果**：
+  - `node --check` `EXIT=0`；离线验证 `trimGsvPcmSilence`：`f04a0d7f` `24.46s→1.24s`、`4967055a` `24.46s→1.90s`、正常语音 `14a0c38a` `3.25s→3.25s` 无截断。
+  - 经 `keeper=9100` 健康监测仅平滑重启 `tts`（PID `106400`，`HTTP 200`）。
+  - 静默实测重合成 `在呢在呢主人一叫我。`：`HTTP 200`，`gsv`，`279084 B`，**`4.36s`**（`2039ms` 返回），未外放声音。
+
+---
+
+## [2026-12-25 12:01] — `antigravity`（阶段 B–E 新版构建部署、全栈重启与上线后全面验收）
+- **状态**：已按用户指令完成构建部署、全栈重启与上线后全面验收（所有服务 `ready`、`degraded=` 为空，未发真实 QQ、未跑 `pnpm`、未改依赖）。
+- **部署变更与备份**：
+  - 备份旧版 `apps/companion/out/main/index.js`（SHA256 `2CBFD3417413470CB4366FE7597AB5ED56C7154A37418742D0432508B11B3745`）至 `E:\airi\.tools\qa-deploy-20261225\backup\index.js.bak`。
+  - 通过 `C:\tmp\airi-deps\node_modules\electron-vite\bin\electron-vite.js` 隔离构建（56 modules transformed，`BUILD_EC=0`，`node --check EXIT=0`，确认含 `saveQqMemoryAtomic` / `policy` / `prompt-compiler`），原子替换至 `apps/companion/out/main/index.js`（`839727 B`，SHA256 `6593A5EEE54733CA59A7AD46BE5FC3FF68FADBBEC110DF49D58C9C915BEA80EC`，`MATCH_BUILD_LIVE=True`）。
+  - 通过 `tools\airi-lifecycle.ps1 -Action restart` 平滑重启（`cdp-quit` 正常退出旧 `companion` PID `100220`；新 `keeper=9100` 于 `11:59:03` 核心就绪、`11:59:16` 全部异步服务就绪，`companion` PID `63172` 与 `headless` PID `32648` 均在 `11:59:02` 启动，晚于新 bundle 时间 `11:57:46`）。
+- **上线后全面验收结果**（证据：`E:\airi\.tools\qa-deploy-20261225\`）：
+  - 全栈 9 端口：`wb2api:7863`（保留领养）、`oc2api:7864`、`gsv:9880` TCP 正常；`brain:18800`、`tts:8931`、`stt:8932`、`edge:8933`、`cdp:9223`、`headless:18810` 全部 `HTTP 200`；两次心跳均 `status=ready degraded=`。
+  - `:18810` 只读端点（10 个）：`/health`、`/state`、`/sessions`、`/qq/status`、`/memories`、`/fleet/status`、`/conductor/workers`、`/schedule`、`/daily-grind`、`/persona/pack` 全部 `HTTP 200` 有效 JSON；`POST /mcp tools/list` 返回 `41` 个工具。
+  - 边界与防呆：`POST /chat` 伪造 `sessionID` → `HTTP 400 unknown session`；空文本 → `HTTP 400 empty text`。
+  - 渲染层 CDP（`:9223`）：主窗与桌宠窗均 `readyState=complete`，**`0` 条运行时异常 / `0` 条 console error**。
+  - 实库记忆巡检：`/memories` 返回 `total=15128`（有效 JSON），最新 40 条均为无 `scope` 历史记录（验证了阶段 D 默认 `owner` fail-closed 不贸然启用严格 `accessCtx` 的正确性）；AppData 与 `headless-server` 下 `.tmp` 残余文件数为 `0`。
+  - 上线后 Benchmark CLI（`--label post-deploy --baseline baseline-report.json`）：**21/21 passed (100.0%, 241ms, `regressed=false`)**。
+- **回滚方式**：用 `E:\airi\.tools\qa-deploy-20261225\backup\index.js.bak` 覆盖 `apps/companion/out/main/index.js` 并执行 `tools\airi-lifecycle.ps1 -Action restart`。
+- **尚未覆盖（安全边界）**：未发送真实 QQ 消息、未外放 TTS 语音、未触发游戏/设备/高风险 L4 工具调用。
+
+---
+
+## [2026-12-25 11:52] — `antigravity`（阶段 E：P3 Benchmark 九大类套件、三大核心指标与脱敏追踪收官）
+- **状态**：阶段 E 全部落地并通过隔离全量回归（至此任务书 **阶段 A / B / C / D / E 全部完成开发与隔离验证**，待独立评审、未构建上线、未重启现场服务、未发真实 QQ）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\benchmark.{mjs,d.mts,test.ts}`（新增：九大类 `persona/memory/permission/tool/task/recovery/concurrency/cost/latency` 共 21 条固定测试集、白名单脱敏 `buildTraceEvent`、三大核心指标 `computeCoreMetrics`、基线回归对比 `compareBenchmarkReports`、Markdown 报告生成器）。
+  - `E:\airi\apps\headless-server\src\agent-core\benchmark-runner.mjs`（新增零 `pnpm` 可重复执行 CLI：`node apps/headless-server/src/agent-core/benchmark-runner.mjs --label baseline --out-dir <dir> [--baseline <file.json>]`；发生失败或回归时返回退出码 1）。
+  - 报告交付：`E:\airi\.tools\qa-stage-e\baseline-report.{json,md}`、`verify-report.{json,md}`、`verify-diff.json`。
+- **关键修复**：首跑 `K-02` 实测抓出断言字段误写（`res.segments` → `res.response.segments`），并移除 `buildTraceEvent` 冗余死循环与未使用常量后重跑全绿。
+- **验证结果**（证据：`E:\airi\.tools\qa-stage-e\final-regression\`）：
+  - CLI Benchmark 基线：**21/21 passed (100.0%, 238ms, EXIT=0)**；版本对比校验：**21/21 passed (100.0%, 224ms, regressed=false, EXIT=0)**。
+  - `agent-core/*.mjs` `node --check`：**14/14 EXIT=0**；`agent-core/*.d.mts` `tsc --strict`：**13/13 EXIT=0**。
+  - Headless 隔离全量 vitest：**23 files / 96 tests passed**（8.91s，无 `bad port`，EXIT=0）。
+  - Companion QQ 隔离全量 vitest：**15 files / 173 tests passed**（1.00s，EXIT=0）。
+  - `context-continuity.test.mjs`：**25/25 passed**（167ms，EXIT=0）。
+- **回退方式**：删除 `benchmark.{mjs,d.mts,test.ts}`、`benchmark-runner.mjs` 与本条 CHANGELOG；不影响既有运行时路径。
+- **保留未做/后续项**：未跑 `pnpm`、未改依赖、未构建/重启/发真实 QQ；待 DSH 独立评审阶段 B–E、决策构建上线及接入线上真实模型/人工介入遥测回填 `recordModelBenchmark`。
+
+---
+
+## [2026-12-25 11:46] — `antigravity`（阶段 D：P2 四层记忆、写入可靠性、分层模型注册与路由评测）
+- **状态**：阶段 D 全部实施并通过隔离全量回归（待独立评审、未构建上线、未重启现场服务、未发真实 QQ）。
+- **涉及文件**：
+  - **D-1**：`E:\airi\apps\headless-server\src\agent-core\memory-schema.{mjs,d.mts,test.ts}`（新增四层记忆 `working/episodic/semantic/procedural`、`owner/friend/group/public` 权限隔离、旧记录无损迁移默认 `owner`/`unverified`、同层同范围冲突检测、`recordSkillOutcome` + `canPromoteProceduralMemory` 严格阻止失败或未充分验证技能自动升级为 `verified`）。
+  - **D-1b**：窄改 `E:\airi\apps\headless-server\src\memory-store.mjs`（`writeJsonAtomic` 清理残留 `.tmp` 并在写入失败时抛出；`loadMemories` 支持可选第 4 参 `accessCtx`；新增 `addMemoryItemSafe`；`addMemoryItem` 写入规范元数据默认 fail-closed `owner`/`semantic`/`unverified` 并检测冲突，坏 JSON 拒绝覆写原文件）+ 新增 `E:\airi\apps\headless-server\src\memory-store.test.ts`。
+  - **D-2**：`E:\airi\apps\headless-server\src\agent-core\model-registry.{mjs,d.mts,test.ts}`（新增 `local/flash/reasoning` 三层模型能力注册表、默认占位档案显式标记 `measured:false`、`recordModelBenchmark`、确定性路由与回退链、评测表 Markdown 生成；显式标明 `authorizationNote: 'enforced_by_policy_not_model'`）。
+  - **D-3 交付文档**：`E:\airi\.tools\qa-stage-d\MEMORY_SCHEMA_AND_MIGRATION.md`、`E:\airi\.tools\qa-stage-d\MODEL_ROUTING_EVAL.md`。
+- **验证结果**（证据：`E:\airi\.tools\qa-stage-d\{d1-memory-schema,d1b-memory-store,d2-model-registry,final-regression}\`）：
+  - `agent-core/*.mjs` `node --check`：**12/12 EXIT=0**；`agent-core/*.d.mts` `tsc --strict`：**12/12 EXIT=0**。
+  - Headless 隔离全量 vitest：**22 files / 94 tests passed**（8.55s，无 `bad port`，EXIT=0）。
+  - Companion QQ 隔离全量 vitest：**15 files / 173 tests passed**（982ms，EXIT=0）。
+  - `context-continuity.test.mjs`：**25/25 passed**（161ms，EXIT=0）。
+- **回退方式**：还原 `memory-store.mjs` 改动；删除 `memory-schema.{mjs,d.mts,test.ts}`、`model-registry.{mjs,d.mts,test.ts}`、`memory-store.test.ts` 与本条 CHANGELOG。
+- **保留未做/后续项**：未跑 `pnpm`、未改依赖、未构建/重启/发真实 QQ；待阶段 E（独立 Benchmark 固定测试集、自动回归与实测指标回填 `recordModelBenchmark`）以及上线前独立评审与存量记忆离线迁移。
+
+---
+
+## [2026-12-25 11:24] — `antigravity`（阶段 C：C-1 ~ C-4 执行可靠性全部落地与全量回归）
+- **状态**：阶段 C（P1-2 ~ P1-5）全部实施并通过隔离全量回归（待独立评审、未构建上线、未重启现场服务、未发真实 QQ）。
+- **涉及文件**：
+  - **C-1 (P1-2)**：`E:\airi\apps\headless-server\src\agent-core\queue.{mjs,d.mts,test.ts}`（新增 `SessionSerialQueue`：同会话严格 FIFO 串行、跨会话并行、`maxDepth`/`ttlMs`/`cancel`）、窄改 `E:\airi\apps\headless-server\src\qq-onebot-client.mjs`（接入 `replyQueue.enqueue(convo, ...)`，`maxDepth=24` / `ttlMs=120s`）。
+  - **C-2 (P1-3)**：`E:\airi\apps\companion\src\main\qq\qq-memory-store.{ts,test.ts}`（新增 `loadQqMemoryEntries` / `saveQqMemoryAtomic`：坏 JSON / 非数组 / 写入或 rename 失败均显式返回 `ok:false` 并保留原文件，临时文件原子 `renameSync`，仅成功后触发 `onCommitted`）、窄改 `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`（委托读写，`maxEntries=400`，`onCommitted` 清 `memoryCache`）。
+  - **C-3 (P1-4)**：`E:\airi\apps\headless-server\src\agent-core\governance.{mjs,d.mts,test.ts}`（新增 L0–L4 风险分级注册表、未知工具 fail-safe `L3` + `requiresOwnerConfirm:true`、L4 强制主人私聊+显式确认、路径/设备/命令作用域白名单、超时/`AbortSignal` 取消、脱敏 `conversationHash` 审计事件）。
+  - **C-4 (P1-5)**：`E:\airi\apps\headless-server\src\agent-core\task-store.{mjs,d.mts,test.ts}`（新增 `PersistentTaskStore`：8 状态机 `pending/planning/running/waiting/blocked/failed/completed/cancelled`、严格转移表、`pause/resume/cancel/progress/checkpoint`、原子落盘、坏 JSON 失败关闭、`recoverRunningTasks` 崩溃恢复 `running→waiting` + `recoveredFromCrash:true`、`canRetryStep` 拦截非幂等已执行副作用盲目重试）。
+- **验证结果**（证据：`E:\airi\.tools\qa-stage-c\{c1-queue,c2-memory,c3-governance,c4-task-store,final-regression}\`）：
+  - `agent-core/*.mjs` `node --check`：**10/10 EXIT=0**；`agent-core/*.d.mts` `tsc --strict`：**10/10 EXIT=0**。
+  - Headless 隔离全量 vitest：**19 files / 85 tests passed**（8.24s，无 `bad port`，EXIT=0）。
+  - Companion QQ 隔离全量 vitest：**15 files / 173 tests passed**（1.06s，EXIT=0）。
+  - `context-continuity.test.mjs`：**25/25 passed**（160ms，EXIT=0）。
+  - `tsc qq-check`：零新增错误（仅 4 条既有 + 1 条 `.ignored` vitest 类型查找）。
+- **回退方式**：还原 `qq-onebot-client.mjs`、`qq-onebot.ts` 窄改动；删除 `queue.{mjs,d.mts,test.ts}`、`governance.{mjs,d.mts,test.ts}`、`task-store.{mjs,d.mts,test.ts}`、`qq-memory-store.{ts,test.ts}` 及本条 CHANGELOG。
+- **保留未做/后续项**：未跑 `pnpm`、未改依赖、未构建/重启/发真实 QQ。待办：独立评审与上线前构建验证；阶段 D（四层记忆权限元数据、模型能力注册与路由评测）；阶段 E（Benchmark 固定测试集与自动回归）。
+
+---
+
+## [2026-12-25 11:16] — `antigravity`（阶段 B 步骤 8：最终核查、声明修复与阶段 B 收尾交接）
+- **状态**：阶段 B（步骤 0–8）全部实施并完成隔离全量验证（待独立评审、未构建上线、未重启现场服务、未发真实 QQ）。
+- **本片修复/核查**：
+  - `E:\airi\apps\headless-server\src\agent-core\prompt-compiler.d.mts`（修复 `sanitizeSpeechText` 选项类型：`rules/userName` → 与运行时一致的 `regexRules/preserveToneMarker/maxChars`，消除 `qq-intelligence.ts:668 TS2353`）。
+  - 保留受控兼容 re-export 壳（`qq-protocol.ts`、`qq-tool-dispatch.ts`、`qq-privacy.ts`、`prompt-orchestration.mjs`），未破坏任何外部导入；`history/exchanges` 写入点均未增删/改名字段（见 `history-exchange-sites.txt`）。
+  - `baseline-diff.txt` 确认 14 个基线核心文件仅改计划内 4 个：`qq-onebot-client.mjs`、`prompt-orchestration.mjs`、`engine.mjs`、`qq-intelligence.ts`，其余 10 个哈希不变（含 `qq-onebot.ts`、`qq-protocol.ts`、`qq-tool-dispatch.ts`、`qq-privacy.ts`、`agent-core/{dispatch,privacy,protocol}`）。
+- **最终汇总证据**（`E:\airi\.tools\qa-arch-b\step8-final-audit\`）：
+  - `apps/headless-server/src/agent-core/` 共 **7 个 `.mjs` / 7 个 `.d.mts`**（`protocol` / `dispatch` / `privacy` / `contracts` / `workflow` / `prompt-compiler` / `policy`）：`node --check` **7/7 EXIT=0**，`tsc --strict` **7/7 EXIT=0（零诊断）**。
+  - `tsc -p C:\tmp\airi-qq-onebot\tsconfig.qq-check.json --noEmit`：仅剩 **4 条既有错误 + 1 条 `qq-proactive.test.ts` vitest 声明路径问题（`.ignored` 环境所致）**，阶段 B **零新增 TS 错误**。
+  - 关联全量测试成绩（步骤 7 实跑）：Headless **16 files / 75 tests 绿**（无 `bad port`）、Companion QQ **14 files / 169 tests passed**、`context-continuity.test.mjs` **25/25 passed**。
+- **保留未做/后续项**：未跑 `pnpm`、未安装/移动依赖、未构建/重启/发真实 QQ。后续可交独立评审，或进入阶段 C（Headless 会话级串行队列、`saveQqMemory()` 失败禁止虚报、工具风险分级 L0–L4 与持久化任务状态机）；`qq-onebot-client.mjs:105` 记忆过滤待 Headless 记忆具备 `scope/sourceConvo` 后再接；Tamagotchi 私有 `splitBubbles` 另案处理；默认根 `vitest.config.ts` 解析待环境协调。
+
+---
+
+## [2026-12-25 11:15] — `antigravity`（阶段 B 步骤 7：Headless lite 共享 Planning/Authorization + §7 六项对照测试）
+- **状态**：本片已实现并通过全量关联验证（待独立评审；未构建/重启/发真实 QQ）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\policy.mjs`、`policy.d.mts`（新增：`OWNER_PRIVATE_HIDDEN_TOOLS`、`isOwnerPrivateToolName`、`authorizeAgentToolCall`、`planLiteToolDecision`、`authorizeLitePlannedTool`；纯确定性代码鉴权，不扩大工具授权）
+  - `E:\airi\apps\headless-server\src\agent-core\parity.test.ts`（新增 §7 全部 6 项固定对照测试：群聊 owner/member、主人/非主人私聊、昵称前缀「你」冒充回归、Headless lite 工具列表不扩权）
+  - `E:\airi\apps\headless-server\src\engine.mjs`（`runLiteTurn` 复用 `planLiteToolDecision` 生成已校验的 `AgentDecision` 工具视图，并在 `callTool` 前用 `authorizeLitePlannedTool` 拦截未注册/伪造工具名；保留既有已注册 MCP 工具直调行为以兼容 `headless.test.ts`）
+  - `E:\airi\.tools\qa-arch-b\step7-policy-parity\`（新增验证日志与退出码）
+  - `E:\airi\docs\agent-governance\CHANGELOG.md`（本条）
+- **验证结果**：`node_check=(0,0)`、`tsc --strict policy.d.mts EXIT=0`、Headless 全量 **16 files / 75 tests 绿**（首轮 `headless.test.ts:236` 因误挡未走 `tool_index` 的既有已注册工具 `airi_install_live2d_core` 失败，改为拦截未注册工具后 `headless.test.ts` 11/11 EXIT=0，无 `bad port`）、Companion QQ 全量 **14 files / 169 tests passed**、`context-continuity.test.mjs` **25/25 passed**。
+- **回退方式**：还原 `engine.mjs` 3 处窄改动，删除 `policy.{mjs,d.mts}`、`parity.test.ts` 与本条 CHANGELOG。
+- **下一步**：步骤 8（最终边界审计、兼容壳核查、`history/exchanges` 字段级对照与总交接）。
+
+---
+
+## [2026-12-25 11:13] — `antigravity`（阶段 B 步骤 6：抽离纯 prompt 编译器解 Companion 反向依赖）
+- **状态**：本片已实现并通过全量关联验证（待独立评审；未构建/重启/发真实 QQ）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\prompt-compiler.mjs`、`prompt-compiler.d.mts`（新增：零 FS 纯编译器 `CHANNEL_POLICIES`、`estimateTokens`、`parseRegexPatternString`、`applyRegexPipeline`、`sanitizeSpeechText`、`selectWorldEntries`、`compilePromptPack`、`buildPromptMessages`）
+  - `E:\airi\apps\headless-server\src\prompt-orchestration.mjs`（改为从 `./agent-core/prompt-compiler.mjs` import + re-export 7 个符号；`encodePngTextChunk` 保留在 FS/PNG 宿主文件）
+  - `E:\airi\apps\companion\src\main\qq\qq-intelligence.ts`（4 个纯函数改从 `../../../../headless-server/src/agent-core/prompt-compiler.mjs` 导入；仅保留 FS 相关的 `ensurePersonaPack` 与类型引用自 `prompt-orchestration.mjs`）
+  - `E:\airi\.tools\qa-arch-b\step6-prompt-compiler\`（新增验证日志与退出码）
+  - `E:\airi\docs\agent-governance\CHANGELOG.md`（本条）
+- **验证结果**：`node_check=(0,0)`、`PARITY_OK 7/7 (EXIT=0)`、`tsc --strict prompt-compiler.d.mts EXIT=0`、`prompt-orchestration.test.ts` + `live2d-and-catalog.test.ts` **2 files / 9 tests passed**、`qq-intelligence.test.ts` **11/11 passed**、`context-continuity.test.mjs` **25/25 passed**。
+- **回退方式**：还原 `prompt-orchestration.mjs`、`qq-intelligence.ts`，删除 `prompt-compiler.{mjs,d.mts}` 与本条 CHANGELOG。
+- **下一步**：步骤 7（Headless lite Planning/Authorization 共享判定与桌面/Headless 对照测试）。
+
+---
+
+## [2026-12-25 11:10] — `antigravity`（阶段 B 步骤 5：Headless QQ 接入共享 `toolMode:'none'` 工作流）
+- **状态**：本片已实现并通过隔离测试（待独立评审；未构建/重启/发真实 QQ）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\workflow.mjs`、`workflow.d.mts`、`workflow.test.ts`（新增：端口注入的 `runNoToolAgentTurn` 与 `defaultIsSilentReply`，统一走 `NormalizedMessage → AgentDecision(toolMode:'none', tools:[], maxSteps:0) → resolveBatchTurnRole → 单次 complete → transformOutput → ResponseSegment`）
+  - `E:\airi\apps\headless-server\src\qq-onebot-client.mjs`（`maybeAutoReply:122` 委托 `runNoToolAgentTurn`，保留单次 `completeQqReply`、单条 `sendQqMessage`、`SILENT`/`沉默` 零发送、原始 `nick` 持久化、无工具、不改记忆权限）
+  - `E:\airi\.tools\qa-arch-b\step5-headless-workflow\`（新增验证日志与退出码）
+  - `E:\airi\docs\agent-governance\CHANGELOG.md`（本条）
+- **验证结果**：
+  - `node --check workflow.mjs` / `qq-onebot-client.mjs` → **EXIT (0,0)**
+  - `tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --skipLibCheck workflow.d.mts` → **EXIT 0（零诊断）**
+  - 隔离 vitest（`contracts.test.ts` + `workflow.test.ts` + `engine-dispatch.test.ts` + `qq-onebot-client.test.ts`）→ **EXIT 0（4 files / 11 tests passed, 405ms）**
+  - `node --test apps/headless-server/src/context-continuity.test.mjs` → **EXIT 0（25/25 passed, 183ms）**
+- **回退方式**：还原 `qq-onebot-client.mjs` 中 `workflow.mjs` import 与 `maybeAutoReply` 委托块，删除 `workflow.{mjs,d.mts,test.ts}` 与本条 CHANGELOG。
+- **未做/下一步**：未跑 `pnpm`、未改依赖、未构建上线、未重启服务、未发真实 QQ。下一步：步骤 6（移出 `prompt-orchestration.mjs` 纯编译器解 Companion 反向依赖）→ 步骤 7（Headless lite Planning/Authorization 迁移）→ 步骤 8（收尾与对照）。
+
+---
+
+## [2026-12-25 10:42] — `antigravity`（阶段 B 步骤 4 第二片：Headless lite 复用共享 dispatch 参数校验）
+- **状态**：本片已实现并通过隔离测试（待独立评审；未构建/重启/发消息）。
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\engine.mjs`（新增并导出 `parseAndValidateLiteToolCall(tc, toolDefs)`，复用 `./agent-core/dispatch.mjs` 的 `parseQqToolArguments` + `validateQqToolArgsAgainstSchema` 对 `BUILTIN_TOOLS` `inputSchema` 校验；`runLiteTurn:1710` 不再吞掉 `JSON.parse` 异常，不合法参数返回 `{ ok:false, error:'INVALID_TOOL_ARGUMENTS', detail }` 且不调用 `mcpHandler.callTool`）
+  - `E:\airi\apps\headless-server\src\engine-dispatch.test.ts`（新增 3 tests：非法 JSON/`null`/数组/基本类型拦截、`BUILTIN_TOOLS` schema 缺必填/错类型/非法枚举拦截、合法参数及无参工具放行）
+  - `E:\airi\.tools\qa-arch-b\step4-headless-dispatch\`（新增验证日志与退出码）
+  - `E:\airi\docs\agent-governance\CHANGELOG.md`（本条）
+- **边界说明**：`qq-onebot-client.mjs:105` `loadMemories` 暂不强行接 `filterMemoryEntriesForConvo`，因 `memory-store.mjs addMemoryItem` 尚未持久化 `scope/persona/sourceConvo`，遵循 `#4179` 不改变既有无工具自动回复记忆权限。
+- **验证结果**：
+  - `node --check apps/headless-server/src/engine.mjs` → **EXIT 0**
+  - 隔离全量 Headless vitest（`vitest.headless-full-independent.config.mjs`）：首轮既有 13 文件 / 66 tests 全绿（无 `bad port`），仅新增测试误写工具名 `xiaoai_control` → 改为 `xiaoai_speak_custom` 后定向重跑 `src/engine-dispatch.test.ts` → **EXIT 0（1 file / 3 tests passed, 321ms）**（合计 14 文件 / 69 tests 绿）
+  - `node --test apps/headless-server/src/context-continuity.test.mjs` → **EXIT 0（25/25 passed）**
+- **回退方式**：还原 `engine.mjs` 中 `dispatch.mjs` import、`parseAndValidateLiteToolCall` 及 `runLiteTurn` 的 18 行改动，删除 `engine-dispatch.test.ts` 与本条 CHANGELOG。
+- **未做/下一步**：未跑 `pnpm`、未改依赖、未构建上线、未重启服务、未发真实 QQ。下一步：步骤 5（`qq-onebot-client.mjs` 接共享 `toolMode:'none'` 工作流）→ 步骤 6（`prompt-orchestration.mjs` 解反向依赖）→ 步骤 7（Headless lite Planning/Authorization）→ 步骤 8（收尾与对照）。
+
+---
+
+## [2026-12-25 10:40] — `antigravity`（阶段 B 步骤 0 基线冻结 + 步骤 1 影子契约模块）
+- **状态**：本片已实现并自检通过（待独立评审；零运行时接入、零构建/重启/发消息）。
+- **涉及文件**：
+  - `E:\airi\.tools\qa-arch-b\step0-1-anti\`（新增：`baseline-git-status.txt` 120 条脏改动、`baseline-head.txt` `120a7db`、`baseline-sha256.json` 14 个核心文件基线哈希、`node-check.exit.txt`、`vitest-contracts.log/.exit.txt`、`tsc-contracts-dts.log/.exit.txt`）
+  - `E:\airi\apps\headless-server\src\agent-core\contracts.mjs`、`contracts.d.mts`、`contracts.test.ts`（新增：纯契约常量与 `normalizeMessage` / `validateAgentDecision` / `createNoToolWorkflowDecision` / `buildAuthorizationDenial` / `validateAuthorizationResult` / `buildResponseSegment`，复用 `./protocol.mjs` 的 `resolveSpeakerRole` 与 `sanitizeNickname`；零副作用、零现有运行时接线）
+  - `E:\airi\docs\agent-governance\CHANGELOG.md`（本条）
+- **验证结果**：
+  - `node --check apps/headless-server/src/agent-core/contracts.mjs` → **EXIT 0**
+  - `node E:\airi\node_modules\.ignored\vitest\vitest.mjs run src/agent-core/contracts.test.ts --config E:\airi\.tools\qa-headless-test-consolidate\vitest.headless-full-independent.config.mjs` → **EXIT 0，1 file / 5 tests passed (176ms)**
+  - `C:\tmp\airi-deps\node_modules\.bin\tsc.cmd --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --skipLibCheck contracts.d.mts` → **EXIT 0（零诊断）**
+- **回退方式**：删除 `apps/headless-server/src/agent-core/contracts.{mjs,d.mts,test.ts}` 与本条 CHANGELOG；原有 14 个源码文件未改动。
+- **未做/边界**：未跑 `pnpm`、未改依赖、未构建上线、未重启服务、未发真实 QQ。下一步：步骤 4（复核 Headless 是否存在 `dispatch`/`privacy` 等价消费点）+ 步骤 5（`qq-onebot-client.mjs` 接共享 `toolMode:'none'` 工作流）。
+
+---
+
+## [2026-12-25 08:23] — `headless-changelog-update` (Stage B: Headless uses shared `sanitizeNickname`)
+- **Status:** The focused test passed independent acceptance. This Stage B slice is **partially complete**. The isolated full suite passed. The final independent code review and recovery of the default Headless test run are pending.
+- **Files:** `apps/headless-server/src/qq-onebot-client.mjs` contains the existing source change. `apps/headless-server/src/qq-onebot-client.test.ts` is the only entry-point test. The duplicate `qq-onebot-client.test.mjs` was deleted.
+- **Source behavior:** The client now uses `sanitizeNickname` from `./agent-core/protocol.mjs`. The incoming `userName`, capability text, recent non-self nicknames, and output regex `userName` use the cleaned value. If the cleaned nickname is empty, the client uses a valid positive integer `userId` or `用户`.
+- **Unchanged behavior:** `appendQqHistory` still saves the raw `nick`. Recent self text stays unchanged in the source. The focused test does not assert recent self text.
+- **Focused test:** The independent run used `node node_modules/.ignored/vitest/vitest.mjs run src/qq-onebot-client.test.ts --config .tools/qa-headless-test-consolidate/vitest.qq-onebot.config.mjs`. Result: **exit 0, 1 file and 1 test passed**.
+  - The test checks that each of five group events is handled. It also checks five calls to the stub reply engine.
+  - The test checks that the ordinary nickname keeps its emoji in the system prompt, incoming message, and reply. The first request uses `/send_group_msg`.
+  - For one nickname with markup and whitespace, the test checks the cleaned name in the prompt and incoming message. Neither contains the raw nickname.
+  - The test checks one cleaned recent non-self nickname and the original `@999` message text in the incoming message checks.
+  - For an empty cleaned nickname, the test checks `333` with a valid ID and `用户` with ID `0`. It checks the system prompt, incoming message, and reply in both cases.
+  - The four reply payloads match the expected output regex substitutions. The local mock receives one request for each of these four events.
+  - For the `SILENT` case, the test checks the sender name in the prompt. The send count stays at four at the assertion points, and no recorded payload is `SILENT`.
+  - The test checks one raw nickname in stored history. It counts six non-self OneBot history rows, including one seeded row.
+- **Context continuity:** `node --test apps/headless-server/src/context-continuity.test.mjs` passed **25/25 tests (exit 0)**.
+- **Full Headless suite with isolated configuration:** The independent run used `node node_modules/.ignored/vitest/vitest.mjs run --config .tools/qa-headless-test-consolidate/vitest.headless-full-independent.config.mjs`. Result: **exit 0, 12 files and 59 tests passed**. The run did not show `bad port`.
+- **Default Headless configuration:** The suite still stops before the tests start with `ERR_MODULE_NOT_FOUND`. The repository root cannot resolve `vitest/config`. The isolated run does not show that the default configuration works.
+- **pnpm incident:** The incident record notes a pnpm invocation. `vitest` and `vite-plugin-inspect` were present under `node_modules/.ignored/`. The record does not establish who ran pnpm or which operation changed the package locations. No hash baseline exists for the original root links. Dependency recovery remains unverified.
+- **Scope:** This update changed only this changelog entry. It did not change source, tests, or dependencies. No build, restart, or deployment took place. The focused test uses a local HTTP mock and a stub reply engine.
+- **Evidence:** The focused and isolated full test logs and exit codes are in `.tools/qa-headless-test-consolidate/` (`vitest-qq-onebot.*` and `vitest-headless-full-independent.*`). The configuration error is in `.tools/qa-arch-b/headless-consumer/focused-qq-test.log`.
+
+---
+
+## [2026-12-25 07:35] — `stageb-extraction`（阶段 B 收尾：dispatch 公开类型收紧 + 独立评审 + 隔离构建通过）
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\dispatch.mjs`、`dispatch.d.mts`（公开类型收紧：`any` 改为 `QqToolJsonSchema`、`Record<string, unknown>`、`unknown`；保留 `type`/`enum`/数值与字符串约束/`items`/`properties`/`required`/`additionalProperties` 及未知 schema keyword；运行时接受形状不变）
+  - `E:\airi\docs\agent-governance\CHANGELOG.md`（本条）、`E:\MCP总线共享文件夹\任务-2026-12-25-大肥鱼技术审查与改造\阶段B-统一Agent核心-架构与迁移计划.md`（§6 步骤 2/3/4 验收状态、§8 现状更新）
+- **改动内容**：
+  1. 独立评审 `review-extraction/final-review.md`：本片范围内**通过**（现有测试未发现阻断级行为回归）；reviewer 确认 dispatch 无 `any`、protocol 11 导出与 privacy 1 导出身份一致；`apps/stage-tamagotchi` 的私有 `splitBubbles` 列入后续范围，不是本片 blocker。阶段 B 整体**部分完成**：步骤 2/3 与步骤 4 第一片已验收，步骤 4 的 headless 实际消费及步骤 5–8 未开始。
+  2. 隔离构建（不改原 `apps/companion/out`）：main 54 / preload 2 / renderer 1469 modules transformed，构建通过；原 `out` 8 文件 SHA-256 不变，SDK cache/public 253 文件未变（`build-safety-after.json`）。
+  3. 验证补充：headless 曾出现 1 次 57/58 失败（`xiaoai-speaker` 相关 `fetch failed` / `bad port`），随后的定点重跑 5/5 通过；**根因未确认**，不记为已查明瞬态端口，既有完整 11 files/58 tests 记录仍以 `original-headless-result-review.txt` 为准。
+- **验证结果**：
+  - 最终 QQ 全量 `vitest run --config C:\tmp\airi-qq-onebot\vitest.companion.config.mjs` → **14 files / 169 tests passed**（`companion-vitest-final.log`）。
+  - 3 个类型声明检查 → `(no diagnostics)`（`declaration-check-final.log`）。
+  - `tsc -p C:\tmp\airi-qq-onebot\tsconfig.qq-check.json --noEmit` → 仅 4 条既有错误（`qq-intelligence.ts(12,8) TS7016`、`qq-onebot.ts(4549,7) TS2769`、`qq-onebot.ts(5589,5) TS2322`、`qq-tool-dispatch.ts(282,62) TS2739`），无新增（`tsc-final.log`）。
+  - 隔离构建通过（`electron-vite-build.log`）；未部署、未重启服务、未发真实 QQ 消息、未安装依赖。证据：`E:\airi\.tools\qa-arch-b\isolated-build-check\`、`E:\airi\.tools\qa-arch-b\review-extraction\`。
+
+---
+
+## [2026-12-25 06:55] — `stageb-extraction`（阶段 B 步骤 3 协议纯函数 + 步骤 4 第一片抽离）
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\agent-core\protocol.mjs`、`protocol.d.mts`（新增：`PLAIN_INDENT`、`sanitizeNickname`、`formatClockMs`、`resolveSpeakerRole`、`isSelfContextLine`、`indentPlainBody`、`formatSpeakerBlock`、`resolveBatchTurnRole`、`evaluateGroupAutoReplyGate`、`selectAnchoredContextWindow`、`splitBubbles`）
+  - `E:\airi\apps\headless-server\src\agent-core\dispatch.mjs`、`dispatch.d.mts`（新增：`parseQqToolArguments`、`validateQqToolArgsAgainstSchema`）
+  - `E:\airi\apps\headless-server\src\agent-core\privacy.mjs`、`privacy.d.mts`（新增：`filterMemoryEntriesForConvo`）
+  - `E:\airi\apps\companion\src\main\qq\qq-protocol.ts`、`qq-tool-dispatch.ts`、`qq-privacy.ts`（删除本地实现，改为从 `../../../../headless-server/src/agent-core/*.mjs` re-export；原导出名、类型导出与行为保持不变）
+- **改动内容**：阶段 B 步骤 3 完成——`qq-protocol.ts` 的 11 个协议纯函数/常量迁入 `protocol.mjs`（纯 JS 零依赖，函数体/注释/行为逐字保留；`protocol.d.mts` 手写类型；`qq-protocol.ts` 保留 `SpeakerRole`/`TurnPrivilegeRole`/`TriggerSummaryInput`/`FormatSpeakerOptions`/`GroupAutoReplyGateInput`/`GroupAutoReplyGateResult` 等类型导出）。步骤 4 第一片完成——parse/validate 与 `filterMemoryEntriesForConvo` 迁入 `dispatch.mjs`/`privacy.mjs` 并在 companion 原处 re-export；headless 侧实际消费尚未接入（步骤 4 只做迁移与 re-export）。工作树既有未提交改动保留原状，未 add/commit/stash/reset。
+- **验证结果**：
+  - QQ 全量 `vitest run --config C:\tmp\airi-qq-onebot\vitest.companion.config.mjs` → **14 files / 169 tests passed**。
+  - headless `vitest run --config E:\airi\.tmp\vitest.headless.config.mjs` → **11 files / 58 tests passed**。
+  - `node --test apps/headless-server/src/context-continuity.test.mjs` → **25 tests / 5 suites passed，fail 0**。
+  - `tsc -p C:\tmp\airi-qq-onebot\tsconfig.qq-check.json --noEmit` → 仅 4 条既有错误（`qq-intelligence.ts(12,8) TS7016`、`qq-onebot.ts(4549,7) TS2769`、`qq-onebot.ts(5589,5) TS2322`、`qq-tool-dispatch.ts(282,62) TS2739`），无新增。
+  - `node --check` 三个新 `.mjs` 均 EXIT=0；identity parity 探针 1 file / 3 tests passed。
+  - 未构建、未重启服务、未发真实 QQ 消息、未安装依赖。证据：`E:\airi\.tools\qa-arch-b\accept-extraction\`。等待独立评审与打包构建验证；未做最终评审通过结论。
+
+---
+
+## [2026-12-25 04:38] — `lead`（接手 ANTI 阶段 B：统一 Agent Core 设计落盘 + splitBubbles 共享纯函数抽离）
+- **涉及文件**：
+  - `E:\MCP总线共享文件夹\任务-2026-12-25-大肥鱼技术审查与改造\阶段B-统一Agent核心-架构与迁移计划.md`（新增设计文档：现状调用图、七职责对照、目标架构、接口草案、迁移 0–8 步与验收、固定对照用例）
+  - `E:\airi\apps\companion\src\main\qq\qq-protocol.ts`（末尾新增导出 `splitBubbles(text, max = 280)`，实现与原 `qq-onebot.ts` 私有函数逐字一致）
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`（删除私有 `splitBubbles`；从 `./qq-protocol` import）
+  - `E:\airi\apps\companion\src\main\qq\qq-protocol.test.ts`（新增 5 个 splitBubbles 测试：空/短文本、硬切、句号边界、换行边界、surrogate pair）
+- **改动内容**：桌面 QQ 与 Headless 统一 Agent Core 的架构与迁移计划成文；执行迁移步骤 2 首片——把 `splitBubbles` 移入 `qq-protocol.ts` 共享纯函数层（行为不变，仅位置变化）。
+- **验证结果**：`node node_modules\vitest\vitest.mjs run --config C:\tmp\airi-qq-onebot\vitest.companion.config.mjs` → 14 files / 169 tests passed；`tsc -p C:\tmp\airi-qq-onebot\tsconfig.qq-check.json --noEmit` → 仅 4 条既有错误（`qq-intelligence.ts(12,8) TS7016`、`qq-onebot.ts(4549,7) TS2769`、`qq-onebot.ts(5589,5) TS2322`、`qq-tool-dispatch.ts(273,62) TS2739`），无新增；未构建、未重启（纯重构，运行时行为不变）。
+
+---
+
+## [2026-12-25 01:00] — `anti-stage-a-fix`（接手 ANTI 阶段 A：P0-1 群聊私有工具泄漏修复 + P2 修正）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`（`isOwnerPrivate`/`toolsForConvo`/`checkToolPermission` 导出并收紧：:2059-2073、:7031-7086；`resolveQuotedRef` 去昵称回退 :4410；`hydrateConvoContext` 旧消息识别 :2301-2303；`formatSpeakerBlock` 5 处调用补 `speakerKind`：:2526、:5146、:5484、:5841、:5935）
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-dispatch.ts`（`validateQqToolArgValue`/`validateQqToolArgsAgainstSchema` 递归校验 :682-793：未知 type 拒绝、`array.items`、嵌套 `properties`/`required`、`additionalProperties === false`；`oneOf`/`anyOf` 未强制）
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-permission.test.ts`（新增，8 tests：owner 私聊 / 群聊 owner 轮次 / 他人私聊 / 群聊 member 轮次 × `toolsForConvo` + `checkToolPermission`）
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-args.test.ts`（新增 P2-3 校验器 4 tests）
+- **改动内容**：
+  1. **P0-1（阻断）**：`toolsForConvo` 对非主人私聊无条件过滤 `GROUP_MEMBER_HIDDEN_TOOLS`，不再因群聊整批消息来自主人（`turnRole==='owner'`）而放行 `engineer_pending`/`tasks_list`/`qq_read_engineer`/`reminder_*`/`ask_owner`/`desktop_notify` 等；`farm_` 仍按 `turnRole !== 'owner'` 过滤（主人在群里仍留在列表里）。`checkToolPermission` 同条件直接拒绝（`reason:'owner-private-tool'`，错误「这类信息只在主人的私聊里可见，这里不能用。」）；其余 member-only 限制（`farm_`、跨会话历史、`qq_peek_group`/`qq_get_group_history`）仍只在 `turnRole !== 'owner'` 分支；`smarthome_`/`okm_`/`cwagent_` 原判断未动。
+  2. **P2-1**：`resolveQuotedRef` 的 `fromSelf` 去掉 `|| local.nick === SELF_NICK`，只按 `cfg.selfId` 与 `local.userId` 判断。
+  3. **P2-2**：`hydrateConvoContext` 旧记录无 `userId` 时仅当 `nick === SELF_NICK` 才视为 self 并记 `speakerKind:'self'`，其余按 `resolveSpeakerRole`；5 处 `formatSpeakerBlock` 调用补传 `speakerKind`。
+  4. **P2-3**：schema 校验器未知 type 不再放行（fail closed）；支持 `array.items`、嵌套 `properties`/`required`、`additionalProperties === false`；`oneOf`/`anyOf` 未强制并已在注释注明（现有 QQ tool schema 未使用）。
+- **验证结果**：
+  - QQ 全量 `vitest run`：**14 files / 164 tests passed**（基线 13 files / 152 tests；新增 1 文件 8 tests，`qq-tool-args.test.ts` 增加 4 tests）。
+  - `tsc -p C:\tmp\airi-qq-onebot\tsconfig.qq-check.json --noEmit`：仅剩 4 条既有错误（`qq-intelligence.ts(12,8)` TS7016、`qq-onebot.ts(4565,7)` TS2769、`qq-onebot.ts(5605,5)` TS2322、`qq-tool-dispatch.ts(273,62)` TS2739），无新增。
+  - 日志：`E:\airi\.tools\qa-anti-stage-a\fix-20261225-005924-vitest.log`、`E:\airi\.tools\qa-anti-stage-a\fix-20261225-005924-tsc.log`。
+  - 未构建、未重启、未发 QQ/总线消息、未安装依赖、未提交。
+
+---
+
+## [2026-12-25 00:55] — `lead`（接手 ANTI 阶段 A：QQ P0-3 参数校验与 schema 兼容修复）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`（`qq_send_message`/`qq_react_emoji`/`qq_note_event`/`qq_send_image`/`qq_send_sticker`/`qq_sticker_note`/`qq_collect_sticker` 的 id/时间/emoji 参数 schema 由 `'string'` 改为 `['string','number']`）
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-args.test.ts`（新增联合类型校验回归测试）
+- **改动内容**：ANTI 的 P0-3 严格校验落地后，QQ 全量测试 2 项失败（`qq-delivery.test.ts` 传数值 `replyToMessageId`、`qq-proactive-events.test.ts` 传 epoch 毫秒 `dueAt`）。根因是 schema 声明为 `string`，但处理函数与测试都按 `String()` 接受数值（`dueAt` 描述明确写 epoch 毫秒）。将上述字段 schema 改为 `['string','number']` 联合类型，校验器已支持数组 type，不放松其他类型检查；新增联合类型正/反例测试。
+- **验证结果**：`vitest run` 全量 QQ **13 files / 152 tests passed**（ANTI 中断前停在 151 项全量运行；修正后 2 项失败归零）。
+
+---
+
+## [2026-12-24] — `headless-tool-loop-impl2`（大肥鱼 headless：压缩唱歌/闲聊请求的工具探索）
+- **涉及文件**：
+  - `E:\airi\apps\headless-server\src\memory-store.mjs`（`buildCapabilityLines`，24–34 行）
+  - `E:\airi\apps\headless-server\src\tool-catalog.mjs`（`renderToolsCatalogMarkdown` 头部说明，176 行）
+  - `E:\airi\apps\headless-server\src\builtin-mcp.mjs`（`memory_recall` schema 480–491 行、handler 751–775 行）
+  - `E:\airi\apps\headless-server\src\live2d-and-catalog.test.ts`（提示词断言 + 新增 `memory_recall` 测试）
+  - `E:\airi\apps\headless-server\src\headless.test.ts`（601–608 行，修复既有 flaky）
+- **改动内容**：
+  1. 运行时提示新增：找工具只用 `tool_index`、最多 1–2 次查到就停，不要整读 TOOLS.md（文件很大），确需查 TOOLS.md 时只读相关片段（不要整读），可先用 `tool_index` 定位工具名；纯表达/闲聊（唱歌、写诗、讲故事、普通聊天）直接文字回答，不为找“语音出口” grep/翻源码/读配置/查日志，只有用户明确要发语音才查语音工具；不翻源码/日志确认工具实现；`memory_recall` 用具体关键词、`limit ≤ 8`、命中就停。保留“严禁编造工具”能力边界。
+  2. TOOLS.md 头部提示改为“先用 `tool_index` 检索；确需查阅本文件时只读相关片段，勿整读全文”，目录条目格式未动。
+  3. `memory_recall`：`limit` 默认 8、clamp 1..8；归一化 legacy 字段（`description ?? title`、`body ?? content`）后统一返回 `{ id, description, body, importance, createdAt, source, truncated }`；`description` 超过 200 字、`body` 超过 300 字时截断并追加 `…`，`truncated` 标 `true`（未截断为 `false`），schema/description 已注明截断规则；不展开原始 `title`/`content`；`total`/`filtered` 保留。
+  4. 测试：断言 AGENTS.md/TOOLS.md 含新规则；`memory_recall` 测试覆盖 `limit=50→8`、`0/-5→1`、缺省→8、legacy `{title,content}` 归一与截断可见、`truncated` 标志、未截断条目 `truncated=false`。
+  5. 顺手修复既有 flaky：`apps/headless-server/src/headless.test.ts` 601–603 行由固定 150ms sleep 改为每 50ms 轮询 `/state`、最多 3s 直到 `messages.length>=2`。
+  - **评审修正**：首轮后按独立评审意见补充——文案去掉硬编码字数与 grep，`limit` 上限 10→8，legacy 字段归一，截断改为可见 `…` + `truncated` 标志，并修复上条 flaky。
+- **验证结果**：
+  - `live2d-and-catalog.test.ts`：**3 tests passed**。
+  - headless-server 全量连跑 3 次：每次均 **11 files / 58 tests passed**，3 次 EXIT=0。
+  - `node --check` 三个改动 `.mjs`：全部 EXIT=0。
+  - 未 build、未重启 headless/companion、未发 QQ、未调用 LLM、未装依赖。
+
+## [2026-12-24 22:46] — `qq-firstvoice`（QQ 语音：首段缓存秒发 + 余段后台合成）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-voice-split.ts`（新增，约 330 行）
+  - `E:\airi\apps\companion\src\main\qq\qq-voice-split.test.ts`（新增，14 tests）
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`（`VoicePolicyConfig` / `DEFAULT_CONFIG.voicePolicy` / `getConfig` / `sendVoice`，约 :300、:460、:575、:3767-3879）
+  - `C:\tmp\airi-qq-onebot\config.json`（只给 `voicePolicy` 加 5 个默认字段；备份 `config.json.bak-firstvoice-20261224`）
+- **改动内容**：
+  1. **纯函数模块** `qq-voice-split.ts`：`VoiceSplitPolicy` 五字段 `splitFirst=true` / `openerInjection=true` / `firstMaxChars=16` / `restChunkChars=25` / `maxRestChunks=2`，`normalizeVoiceSplitPolicy` 兼容旧配置缺字段并夹取数值下限（2/2/1）。`lookupTtsCache` 调 `POST /v1/tts/lookup`（body `{input,voice}`，1.2s 超时，非 200 / 非 ok / hit=false / 异常一律返回 `{hit:false}` 绝不抛错）。`findClauseSplit` 按 `，。！？!?~～…` 取第一个完整小句（2..firstMaxChars，保留标点）。`OPENER_BANK` 四类（goodnight/comfort/greeting/default）全部取自 TTS prewarm 列表，`classifyOpenerIntent` 按关键词分类，`openerCandidates` 把上次用过的排到末尾实现轮换。`splitRestChunks` 按 `restChunkChars` 标点处切块、最多 `maxRestChunks` 块、超限并入最后一块。`planVoiceSplit` 依次：整句 lookup hit → `full-cache` 单条；短文本（≤ firstMaxChars）→ 不拆直接整句；`splitFirst` 且小句 hit → `clause-hit` 首段+余段；`openerInjection` 依次 lookup 候选 → `opener` 开场白+完整原文本；否则 `none` 单条回退。`runVoiceSplit` 统一执行：首条合成→stale 检查→首条 send（`first:true`），首条成功后逐块合成/发送余段（`first:false`，无 reply/at），任一块失败记录 `voice-split-rest-failed` 并保留首条 message_id，不把已发语音判成整体失败。
+  2. **配置**（`qq-onebot.ts`）：`VoicePolicyConfig extends VoiceSplitPolicy`；`DEFAULT_CONFIG.voicePolicy` 增加 `splitFirst:true, openerInjection:true, firstMaxChars:16, restChunkChars:25, maxRestChunks:2`；`getConfig()` 用 `normalizeVoiceSplitPolicy(raw.voicePolicy)` 覆盖合并保证旧配置默认值与数值夹取；`config.json` 的 `voicePolicy` 段同步写入这 5 个默认值。
+  3. **发送实现**（`sendVoice`，约 :3767-3879）：保留原 identity 校验、rateOk、staleGroupReply、synthesize 的 `/v1/audio/speech` 请求（60s 超时、`too few bytes` 校验）、`dryRun` 路径（`tryAutoVoice` 的 dryRunSink 分支未改）。首条语音沿用既有 reply/at/identity/staleGroupReply 校验，`lastVoiceSentAt` 在首条发送成功后设置一次；`message_id` 有效性校验沿用原逻辑；`send-voice` 日志新增 `bubbleIndex`/`firstSource`；`rememberSelfLine` 每条语音都记。每个 convo 用 `lastVoiceOpenerByConvo` 记录上次 opener，避免连续重复。`qq_send_voice` 工具经 `buildQqToolDeps().sendVoice` 走同一逻辑，无需单独改。
+  4. **日志**：发送结束写 `voice-split`（`convo` / `firstSource` / `opener` / `plannedBubbles` / `bubbles` / `chunkCount` / `firstMs` / `restMs` / `preview` ≤80），余段失败写 `voice-split-rest-failed`（`convo` / `chunkIndex` / `error` ≤200 / `preview` ≤80）；不输出密钥。
+  5. **测试**（`qq-voice-split.test.ts`，14 tests）：整句 hit 单条、首句 hit 两条且首条带 reply/at 其余不带、opener 注入且余段含全文、opener 全 miss 单条回退、短文本不拆、余段切块 ≤2 块、lookup 500/ok:false/miss/非 JSON/抛错按 miss、多气泡第二块失败保留首条、opener 轮换不连续重复、开关组合、首条合成失败向上抛。
+- **验证结果**：
+  - `qq-voice-split.test.ts`：**14 tests passed**。
+  - companion qq 全量：**10 files / 141 tests passed**。
+  - `tsc --noEmit --strict`（`qq-voice-split.ts` + `.test.ts`，独立参数）：**EXIT=0**。
+  - `tsc -p C:\tmp\airi-qq-onebot\tsconfig.qq-check.json --noEmit`：新增代码 0 报错；既有 4 条非本次改动（`qq-intelligence.ts:12`、`qq-onebot.ts:4550`、`qq-onebot.ts:5580`、`qq-tool-dispatch.ts:271`）。
+  - 本轮未构建、未重启、未发真实 QQ 消息、未改 TTS 服务端。
+
+## [2026-12-24 21:52] — `qq-proactive-impl`（QQ 主动发言：独立评审 P1/P2/P3 修正，第五轮）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive-events.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive-events.test.ts`
+- **改动内容**：
+  1. **P1 事件记录目标校验**：新增导出纯函数 `isProactiveEventTarget(cfg, convoKey)`（`qq-onebot.ts:3010`）——群必须在 `whitelistGroups`；私聊在 `privateEnabled=true` 时必须在 `proactivePrivateTargets(cfg)`，`privateEnabled=false` 时只能是 `ownerId`（且不等于 `selfId`）。`qq_note_event`（`noteProactiveEventTool` :3039，已导出）在写入前先判断，不在可提醒范围就返回 `ok:false` 和「这个会话收不到到点提醒（不在允许主动的会话里），没法记事件」，不落盘、不泄露边界。`proactiveEventTargets` :3027 改为基于它筛选。
+  2. **P2-1 总开关**：`proactiveEventsTick` 开头先 `if (!cfg.proactive?.enabled) return`（:3294 附近），关闭主动总开关后到点事件不再触发；`eventsEnabled=false` 仍单独生效（:3297）。
+  3. **P2-2 写盘失败报错**：`saveProactiveEvents` 返回 `boolean`（:151）；`qq_note_event`/`qq_cancel_event` 保存失败记 `proactive-event-save-failed` 并返回 `ok:false`「事件保存失败，没记下来，稍后再试」；`settleProactiveEventTurn` 保存失败也记日志（:3266/:3274），不会假报成功。
+  4. **P3 清理与一致性**：删除未使用的 `deferProactiveEvent`；`loadProactiveEvents` 支持 `{ maxAttempts }`（:138），把 attempts 已达上限的 pending 标为 expired；新增 `pruneProactiveEvents`（:175，终止状态保留 7 天且最多 50 条，pending 全保留），tick 与 list 工具都会清理；文本统一上限 80 字（`MAX_EVENT_TEXT_LENGTH` :21）并折叠换行/空白（`normalizeEvent` :78），`addProactiveEvent` 超长抛「text 太长（不超过 80 字）」。
+  5. **测试**（`qq-proactive-events.test.ts`，共 22 tests）：新增换行折叠与 80 字拒绝、加载时达到重试上限标 expired 与过期终止事件清理、事件记录目标校验（非目标拒绝不落盘；主人私聊与白名单群通过）；service 侧新增总开关关闭不触发、`/stop` 静音不触发、会话活跃后短冷却不触发、限流耗尽不触发、事件触发不占用普通私聊主动日配额。
+- **验证结果**：
+  - `qq-proactive-events.test.ts`：**22 tests passed**。
+  - companion qq 全量：**9 files / 127 tests passed**。
+  - 类型检查（`C:\tmp\airi-qq-onebot\tsconfig.qq-check.json`）：新增代码 0 报错；仅剩既有 4 条（`qq-intelligence.ts:12`、`qq-onebot.ts:4519`、`qq-onebot.ts:5549`、`qq-tool-dispatch.ts:271`，均非本次改动范围）。
+  - 本轮未构建、未重启、未改 config、未发 QQ 消息。
+
+## [2026-12-24 21:44] — `qq-proactive-impl`（QQ 主动发言：新增「按之前的事件主动找人聊天」，第四轮）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive-events.ts`（新增）
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive-events.test.ts`（新增）
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-dispatch.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-tool-catalog.ts`
+  - `C:\tmp\airi-qq-onebot\config.json`（只改 `proactive` 段；备份 `config.json.bak-proactive-events`）
+- **改动内容**：
+  1. **事件存储**（`qq-proactive-events.ts`，273 行）：持久化到 `C:\tmp\airi-qq-context\qq-proactive-events.json`；字段 id、convoKey、text、dueAt、expiresAt（默认 due+24h）、status（pending/done/cancelled/expired）、attempts、nextAttemptAt、createdAt；纯函数 add/load/save/due/list/cancel/expire/markProactiveEventDone/recordProactiveEventAttempt，坏 JSON 与脏行降级为空列表，写盘用临时文件 + rename。
+  2. **配置**：`ProactiveConfig` 新增可选 `eventsEnabled`、`eventCooldownMs`、`eventRetryMs`、`eventMaxAttempts`、`eventTtlMs`（`qq-onebot.ts:397` 附近）；`DEFAULT_CONFIG.proactive` 默认 `eventsEnabled=true, eventCooldownMs=10min, eventRetryMs=30min, eventMaxAttempts=3, eventTtlMs=24h`（:495）；`mergeProactiveConfig` 夹取（:523）；config 的 `proactive` 段显式写入 `eventsEnabled:true, eventCooldownMs:600000, eventRetryMs:1800000, eventMaxAttempts:3, eventTtlMs:200000006`。
+  3. **模型工具**：新增 `qq_note_event`（text、dueAt，可选 expiresAt）、`qq_list_events`、`qq_cancel_event`（TOOLS 定义 :1633-1672，dispatch 在 `qq-tool-dispatch.ts`，风险表 `qq-onebot.ts:6859-6861`，群权限校验 :6959）；`QQ_RULES` 增加「对方提到将来的事就直接记一条」的指令（:203）；`qq-tool-catalog.ts` 内核工具与关键词别名同步。
+  4. **tick**：新增 `proactiveEventsTick`（`qq-onebot.ts:3271`），在 `proactiveTick` 开头调用（:3364）；到点事件只在白名单群与自己私聊/已配私聊目标触发（`proactiveEventTargets` :3010），受 eventsEnabled、quiet hours、`/stop` 静音、processing/timer、rateOk、`eventCooldownMs` 短冷却约束；走 `processBatch(convo, true, false, false, event)`，不占用普通主动的日配额；发出后 `settleProactiveEventTurn`（:3237）标 done，静默/失败则 attempts+1 并顺延，到上限标 expired。
+  5. **事件 prompt**：`proactivePromptFor(convoType, eventText?)`（:2982）在带事件时选用 `proactiveEventPrivateRules` / `proactiveEventGroupRules`（:2988/:2998），把事件 text 与「到点自然提一句」写进提示；不带事件时私聊/群保持原 `PROACTIVE_PRIVATE_RULES` / `PROACTIVE_RULES`。
+  6. **测试**：新增 `qq-proactive-events.test.ts`（459 行 / 14 tests），覆盖存储生命周期（默认 24h 过期、坏输入拒绝、坏 JSON 降级、原子写）、prompt 与目标过滤、到点私聊发送并标 done、静默后重试直至上限、quiet hours 不触发、白名单群触发/非白名单不触发、eventsEnabled=false 不触发、过期事件不触发、模型通过工具记事件/列事件/取消事件。
+- **验证结果**：
+  - `qq-proactive-events.test.ts`：**14 tests passed**。
+  - companion qq 全量：**9 files / 119 tests passed**（上轮 105 无回归 + 新增 14）。
+  - 类型检查（`C:\tmp\airi-qq-onebot\tsconfig.qq-check.json`）：新增代码 0 报错；仅剩既有 4 条（`qq-onebot.ts:4493`、`qq-onebot.ts:5523`、`qq-intelligence.ts:12`、`qq-tool-dispatch.ts:271`，均非本次改动范围）。
+  - 哈希：`qq-onebot.ts` `ED68C70FC4AA0CC253B8612EC39D4FFBC951C10DD7CBB81FEA784BB0966451BF`；`qq-proactive-events.ts` `FAF5C9B967598CF9A0B8255C4E7415508F9E982412115F5588D1025402683CEA`；`qq-proactive-events.test.ts` `27709667466F16D6B2861033A4D07CAE5073E5FA504151E1A17B5A20804E4AD6`。
+  - 本轮未构建、未重启进程、未发 QQ 消息。证据：`C:\tmp\airi-qq-onebot\evidence-proactive-events-round4.log`。
+
+## [2026-12-24 21:20] — `qq-proactive-impl`（QQ 主动发言：独立评审修正，第三轮）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive.test.ts`
+- **改动内容**：
+  1. **静音会话不再被主动搭话**（P2）：`proactiveTick` 的群循环与私聊循环都在 processing/timer 判断旁加 `mutedConvos.has(convo.key)` 跳过，`/stop` 之后不会主动发言，`/resume` 后恢复；群主动路径同理。
+  2. **selftest `private:<uid>` 目标过滤**（P3）：`proactiveTick` 的 selftest 触发校验 `private:` 目标必须是正整数、不是 bot 自身 `selfId`、不在 `aiBotIds`；`privateEnabled=true` 时必须在 `proactivePrivateTargets(cfg)` 里，`privateEnabled=false` 时只能是 `ownerId`。不通过记 `proactive-selftest-rejected` 并跳过；纯数字 group id 语义不变。同时该触发也跳过 `mutedConvos` 会话。测试 mock 补上 `selftest-proactive.txt` 的 existsSync/readFileSync/writeFileSync。
+  3. **测试**：`qq-proactive.test.ts` 新增 4 条（共 22）：`/stop` 后 10 分钟不主动发、`/resume` 后恢复触发；engineer push 在模型静默 / HTTP 500 时 cursor 保持 `0` 且下一轮重推同一条，成功后 cursor 前进到 `7` 且不再重复推送；quiet hours 内私聊不触发；selftest `private:10001`（自身）与 `private:10009`（非目标）被拒、`private:10005`（目标）触发。
+- **验证结果**：
+  - `qq-proactive.test.ts`：**22 tests passed**。
+  - companion qq 全量：**8 files / 105 tests passed**（上一轮 101 无回归 + 新增 4）。
+  - 类型检查：新增代码 0 报错；既有 4 条报错（`qq-onebot.ts:4225/5254`、`qq-intelligence.ts:12`、`qq-tool-dispatch.ts:268`，均非本次改动范围）。
+  - `qq-onebot.ts` SHA256 `C60DE6864DE061BD437BB92D653BDF8CDCF51C92D26E171847C72F528B616F13`；`qq-proactive.test.ts` SHA256 `E0694F06BB1A675FC97771143CC126506F7CB029C7CD1E88AF5FFF16B9865D68`。
+  - 本轮未跑 build、未改 `config.json`、未重启进程、未发 QQ 消息。证据：`C:\tmp\airi-qq-onebot\evidence-proactive-round3.log`。
+
+## [2026-12-24 21:16] — `qq-proactive-impl`（QQ 主动发言：独立评审修正，第二轮）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive.test.ts`
+- **改动内容**：
+  1. **配额与 lastBotTs 只在实际发出后结算**：`proactiveTick` 不再在 `processBatch` 之前 `count++` / `noteBotSpoke`；`processBatch` 返回 `ProcessBatchOutcome`，新增 `settleProactiveTurn(key, delivered)`：发出（`state.sentAny`）才 `count++`，静默/失败/异常只按 minGap 顺延 `nextDueTs` 并记 `proactive-deferred` 日志。避免模型失败或沉默耗光日配额并把 gate 锁在 `bot-spoke-last`。
+  2. **engineer block 只给主人私聊**：`pendingEngineerBlock` 只在 `engineer && isOwnerPrivate` 的 `buildQqBatchPrompt` 中读取并清空（`engineerSuffix`）；其它私聊 proactive/回复不再读到 lead 指令；`proactiveTick` 的 engineer 推送等 `processBatch` 返回 `ok && sent` 才 `advanceEngineerCursor`，失败把 block 放回重试并记 `engineer-push-retry`。
+  3. **目标过滤与配置夹取**：`proactivePrivateTargets` 排除 bot 自身 `selfId` 与 `aiBotIds`；`mergeProactiveConfig` 对 `probability`/`privateProbability` 夹到 0–1、保证 max gap ≥ min gap、count 取整。
+  4. **群入站 noteHuman**：群入站 `noteHuman` 移到 muted（未回）提前 return 之后，避免未回消息不断刷新人类活跃时间。
+  5. **测试**：`qq-proactive.test.ts` 新增 5 条（共 18）：bot 自身排除与概率夹取；模型沉默不耗配额且不锁 gate（之后可再触发）；模型调用失败不耗配额（恢复后触发）；engineer block 只进主人 prompt、非主人 prompt 不含密文；whitelist 群 proactive 路径回归。
+- **验证结果**：
+  - `qq-proactive.test.ts`：**18 tests passed**。
+  - companion qq 全量：**8 files / 101 tests passed**（历史 96 无回归 + 新增 5）。
+  - 类型检查（临时 tsconfig 含 qq-onebot.ts 与测试）：新增代码 0 报错；既有 4 条报错（qq-onebot.ts:4217/5246、qq-intelligence.ts:12、qq-tool-dispatch.ts:268，均非本次改动范围）。
+  - 本轮未跑 build、未改 `config.json`、未发 QQ 消息；构建由 lead 在下一轮整体验收。
+
+## [2026-12-24 21:00] — `qq-proactive-impl`（QQ 主动发言：新增私聊主动 + 群主动开启）
+- **涉及文件**：
+  - `E:\airi\apps\companion\src\main\qq\qq-onebot.ts`
+  - `E:\airi\apps\companion\src\main\qq\qq-proactive.test.ts`（新增）
+  - `C:\tmp\airi-qq-onebot\config.json`（只改 `proactive` 段；备份 `config.json.bak-proactive`）
+- **改动内容**：
+  1. **配置扩展**：`ProactiveConfig` 新增可选 `probability`、`privateEnabled`、`privateTargets`、`privateMinIdleMs`、`privateMinGapMs`、`privateMaxGapMs`、`privatePerDayCap`、`privateProbability`；`DEFAULT_CONFIG.proactive` 补默认值（`probability=1`、`privateEnabled=false`、`privateTargets=[]`、私聊 1h/2h/4h/2 次）；新增 `mergeProactiveConfig`，旧 config 缺字段时按默认补齐，`privateTargets` 去重并只保留正整数 QQ 号。
+  2. **状态 key 隔离**：`proStates` 改为 `Map<string, ProState>`，key 为 `group:<id>` / `private:<uid>`（`proactiveStateKey`），`proState/noteHuman/noteBotSpoke` 全部按 key 调用；群入站和私聊入站都 `noteHuman(convo.key)`；私聊/群发消息后 `noteBotSpoke(convo.key)`。抽纯函数 `evaluateProactiveGate`（顺序：bot-spoke-last → not-due → per-day-cap → not-idle → rate-limited → probability，概率失败按随机 gap 顺延）和 `proactivePrivateTargets`（`privateEnabled=false` 返回空，否则 owner + privateTargets 去重）。
+  3. **`proactiveTick`**：群循环改用 gate + 概率门；新增私聊循环（受 `cfg.enable`、`quietAll`、`inQuietHours`、`isUnsolicitedNightQuiet`、`identityOk` 约束），目标为 `[ownerId, ...privateTargets]` 去重，缺会话用 `getConvo('private', uid)` 创建，跳过 processing/timer、bot-spoke-last、未到期、日上限、未 idle、限流；触发时计数 +1、`noteBotSpoke`、`logExchange({ event: 'proactive-private-start' })`、`wakeDirected=false`、`wakeTriggers={proactive:true}`、`processBatch(convo, true)`，不触碰 `pendingEngineerBlock`。（注：本条“触发时计数 +1、noteBotSpoke”与“不触碰 pendingEngineerBlock”的表述已被 2026-12-24 21:16 修正条取代：配额/lastBotTs 改为 processBatch 实际发出后结算，engineer block 用私有提示槽隔离。）
+  4. **私聊主动 prompt**：新增 `PROACTIVE_PRIVATE_RULES`（口语短句 10-40 字、先用 `qq_search_history`/`qq_recent_history`/`qq_recall_memory` 找旧话题或事件、可 `qq_stay_silent`、不汇报工作不空泛问候），`proactivePromptFor(convo.type)` 在 `buildQqBatchPrompt` 选择；群仍用 `PROACTIVE_RULES`。私聊 proactive 不经过 group auto-reply gate 与 Track 1，没有强制回复规则压掉 `qq_stay_silent`。
+  5. **SELFTEST**：`selftest-proactive.txt` 保留纯数字群号语义，新增 `private:<uid>` 触发私聊 proactive。
+  6. **config.json**：群 `enabled=true, minIdleMs=1800000, minGapMs=2700000, maxGapMs=5400000, perDayCap=3, probability=0.4`；私聊 `privateEnabled=true, privateTargets=[], privateMinIdleMs=3600000, privateMinGapMs=7200000, privateMaxGapMs=200000003, privatePerDayCap=2, privateProbability=1`。其它字段与键顺序未动。
+- **验证结果**：
+  - 新增 `qq-proactive.test.ts`：**13 tests passed**（配置默认/目标过滤/key 隔离/idle/perDayCap/bot-spoke-last/限流/概率 0 与失败顺延/quiet hours/私聊 prompt 选择/服务级 privateEnabled=false 不发、true 发主人、只发 owner+targets）。
+  - companion qq 全量：`node node_modules/vitest/vitest.mjs run --config C:\tmp\airi-qq-onebot\vitest.companion.config.mjs` → **8 files / 96 tests passed**（原 7 files / 83 tests 无回归）。
+  - 类型检查：用 `.ignored/typescript` + 临时 tsconfig 检查 `qq-onebot.ts` 与 `qq-proactive.test.ts`，新增代码 0 报错；仅既有报错（`qq-onebot.ts:4177/5204`、`qq-intelligence.ts:12`、`qq-tool-dispatch.ts:268`，均不在本次改动范围）。
+  - `esbuild.transformSync` 两文件均 OK；`config.json` JSON 校验通过，与备份对比仅 `proactive` 段不同。
+  - `pnpm -F @proj-airi/companion build` 未跑通：pnpm 的 deps-status 预检自动触发 install 并 EPERM（且把 root `node_modules/vitest`、`vite-plugin-inspect` 移到 `.ignored`，已手动移回）；root `node_modules` 缺 `vite`/`typescript`/`tsx`（在 `.ignored` 里），`electron-vite build` 直接跑报 `Cannot find package 'vite'`，故本次未完成 electron-vite 构建。
+
 ## [2026-12-21 23:16] — `lead`（camera_look 评审修正）
 - **涉及文件**：
   - `E:\airi\apps\headless-server\src\builtin-mcp.mjs`、`engine.mjs`、`memory-store.mjs`
@@ -250,7 +819,7 @@
 - **验证结果**：
   - `apps/headless-server/src/headless.test.ts`：Vitest `6/6` 通过（含真实 `@opencode/sdk`、`pty-fallback` 与新增 QQ 会话/群名/工单过滤/`/qq/quiet`/MCP `qq_send` + OneBot mock 端到端测试）。
   - `apps/companion`：Vitest `3 files, 10/10` 通过；`build_unified.ps1`：`stage-tamagotchi` 10 个 Node 测试套件 `102/102` 通过，`stage-tamagotchi` 与 `companion` 全量构建并部署至 `out/`（`out/main/index.js 492.88 kB`）。
-  - 真机 CDP 实测（`brainUrl=http://127.0.0.1:18810`）：`/qq/sessions` 返回 `6` 个真实群/私聊会话（`selfId: 100000002`, `httpUrl: http://127.0.0.1:3000`），`/qq/status` 返回 `mode: "desktop-companion"`；QQ 栏 (`integrated_qq_live.png`) 与百宝箱 QQ 配置折叠区 (`integrated_toolbox_qq_live.png`) 视觉完整且 `CONSOLE_OR_RUNTIME_ERRORS: 0`，测试后确认 `PORT_9223_FREE`。
+  - 真机 CDP 实测（`brainUrl=http://127.0.0.1:18810`）：`/qq/sessions` 返回 `6` 个真实群/私聊会话（`selfId: 100000001`, `httpUrl: http://127.0.0.1:3000`），`/qq/status` 返回 `mode: "desktop-companion"`；QQ 栏 (`integrated_qq_live.png`) 与百宝箱 QQ 配置折叠区 (`integrated_toolbox_qq_live.png`) 视觉完整且 `CONSOLE_OR_RUNTIME_ERRORS: 0`，测试后确认 `PORT_9223_FREE`。
 
 ## [2026-11-30 16:04] — `antigravity`
 - **改动目的**：完成桌面端 `companion` 与 `@proj-airi/headless-server` 的**一体整合版**融合——`companion` 启动时默认直接托管内置 `apps/headless-server/src/server.mjs`（兼容无损自动探测本机既有免费池/MCP/记忆并支持 `NAS` 远程连接切换），无需再依赖外置 `C:\tmp\*` 脚本即可开箱运行完整前端与 Agent 引擎。

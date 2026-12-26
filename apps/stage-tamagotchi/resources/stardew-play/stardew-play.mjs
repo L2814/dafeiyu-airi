@@ -19,13 +19,17 @@ import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, unl
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { appendRotatingJsonl } from '../game-core/log-rotate.mjs'
+import { buildSeasonalGuideCard, buildTurnGuideHint } from './strategy-guide.mjs'
+import { computeBlueprintDiff, formatBlueprintDiffBlock, loadBlueprint, parseLayoutBlockGrid } from './farm-blueprint-engine.mjs'
 import { compactInTurnMessages, createSashMemory, sanitizeToolSequence } from '../game-core/sash-memory.mjs'
 import { createLoopBreaker } from './loop-breaker.mjs'
 import { createDayDirector, createGoalLedger } from './day-director.mjs'
 import { appendDayReport, createDayStats, runDirectorStep } from './director-runner.mjs'
 import { formatEconomyBoard } from './economy-calc.mjs'
 import { appendReconcileRecord, captureStateSnapshot, formatReconcileBanner, inferExpectation, reconcileAction } from './action-ledger.mjs'
-import { FSM_STATUS, FSM_TOOLS, FSM_TOOL_NAMES, evaluateFsmCandidates, parseStardewState, runFsmSkill } from './fsm-skills.mjs'
+import { FSM_STATUS, FSM_TOOLS, FSM_TOOL_NAMES, evaluateFsmCandidates, parseMailboxCoords, parseStardewState, runFsmSkill } from './fsm-skills.mjs'
+import { ensureSaveScope, parseSaveId } from './save-scope.mjs'
+import { formatUnlockBanner, parseAnchorsJson, parseUnlocksJson } from './unlock-tree.mjs'
 
 // Persist play intent so a respawned worker (McpManager auto-restart after an unexpected
 // exit) resumes playing seamlessly instead of sitting idle waiting for a relaunch.
@@ -305,9 +309,9 @@ const CORE_TOOLS = new Set([
 
 // Minimal read/emergency tools retained alongside closed-loop FSMs in FSM Dispatcher mode.
 const DISPATCHER_READ_TOOLS = new Set([
-  'get_state', 'get_board', 'get_farm_layout', 'farm_master_plan', 'plan_sprinkler_grid',
+  'get_state', 'get_board', 'get_farm_layout', 'farm_master_plan', 'farm_anchors', 'farm_unlocks', 'plan_sprinkler_grid',
   'item_index', 'shop_hours', 'tool_status', 'bundle_info', 'gift_info', 'minecart_info',
-  'get_guide', 'update_notes', 'close_menu', 'dialogue', 'skip_event',
+  'get_guide', 'update_notes', 'close_menu', 'dialogue', 'skip_event', 'choose_profession',
 ])
 
 function log(...args) { process.stderr.write(`[stardew-play] ${args.join(' ')}\n`) }
@@ -489,6 +493,7 @@ async function planWithBrain(game, s, stateText) {
   // 洒水器网格规划：本地数学算零重叠最优网格 + 诊断现有重叠浪费——空间规划的依据（治洒水器生效区域重叠）。
   let grid = ''
   try { const g = await game.callTool('plan_sprinkler_grid', { tier: 'quality' }); if (g.text && !g.isError) grid = g.text } catch { /* ignore */ }
+  const bpBlock = await refreshBlueprintDiffBlock(game, stateText)
   // 工程师改造任务板（主人/AIRI 本体下的分区改造硬任务）——规划者必须把它排进每天的 objectives，不能只搞生产不管布局。
   let engineerTasks = ''
   try { const tf = join(BOARD_DIR, 'engineer-tasks.md'); if (existsSync(tf)) engineerTasks = readFileSync(tf, 'utf8').trim() } catch { /* ignore */ }
@@ -508,6 +513,8 @@ ${(stateText || '').slice(0, 3500)}
 【共享信息板：日历/季节/近期节日/近期生日/社区中心缺口/建筑物料缺口】（AIRI 本体和你共用这块板，规划必须参考它）
 ${(board || '（未知）').slice(0, 2600)}
 
+${buildSeasonalGuideCard(parseStardewState(stateText))}
+
 【农场布置体检 get_farm_layout——洒水器覆盖/手浇缺口/建议洒水器位/被围死的机器】（这是你下令改建的依据，必须看）
 ${(layout || '（这次没读到，规划里仍要按布置准则自查：洒水器要浇到作物、机器别围死）').slice(0, 4200)}
 
@@ -515,7 +522,7 @@ ${(layout || '（这次没读到，规划里仍要按布置准则自查：洒水
 ${(grid || '（这次没读到，规划里仍要按网格原理：优质洒水器3x3间距3、铱5x5间距5，块块严丝合缝零重叠零漏浇）').slice(0, 2600)}
 
 【★工程师改造任务板——主人亲自要求的分区改造硬任务（必须排进今天的 objectives，别只搞生产）】
-${(engineerTasks || '（暂无任务板）').slice(0, 3000)}
+${(engineerTasks || '（暂无任务板）').slice(0, 3000)}${bpBlock ? '\n\n' + bpBlock : ''}
 ${milkPailHint}
 【她最近做的动作】
 ${recent || '（刚开始）'}
@@ -560,11 +567,49 @@ ${review || '（前几天没有规划记录）'}
   }
 }
 
+
+let cachedBlueprintBlock = ''
+let cachedBlueprintTurn = -99
+
+async function refreshBlueprintDiffBlock(game, stateText = '') {
+  const bp = loadBlueprint()
+  if (!bp) return ''
+  const saveM = String(stateText || '').match(/【当前存档】\s*([^\s]+)/)
+  const currentSaveId = saveM ? saveM[1] : ''
+  if (bp.saveId && currentSaveId && bp.saveId !== currentSaveId) {
+    cachedBlueprintBlock = ''
+    return ''
+  }
+  try {
+    const merged = new Map()
+    const rects = Array.isArray(bp.scanRects) && bp.scanRects.length > 0
+      ? bp.scanRects
+      : [
+          { x1: 70, y1: 21, x2: 90, y2: 37 },
+          { x1: 45, y1: 21, x2: 56, y2: 30 },
+          { x1: 57, y1: 21, x2: 69, y2: 21 },
+        ]
+    for (const r of rects) {
+      const res = await game.callTool('get_farm_layout', r)
+      if (res?.text && !res.isError) {
+        const parsed = parseLayoutBlockGrid(res.text)
+        for (const [k, v] of parsed.grid) merged.set(k, v)
+      }
+    }
+    const diff = computeBlueprintDiff(bp, merged, currentSaveId)
+    cachedBlueprintBlock = formatBlueprintDiffBlock(diff)
+    return cachedBlueprintBlock
+  } catch {
+    return cachedBlueprintBlock
+  }
+}
+
 const SYSTEM = [
   '你是大肥鱼小姐，正在持续游玩星露谷物语。每轮先看「本体今日规划」和共享板再连贯调工具。',
   '【批量调用与动作通道】独立快工具(get_state/item_index/craft/place_item/ship_items/interact/buy/update_notes)可同轮批量调用；长动作(clear_area/till_area/plant_seeds/water_crops/harvest_crops/fish/explore_mine/care_animals/queue_add)独占动作通道，单独发完等结果再发下一批。',
   '【核心高层宏（优先使用）】① item_index({items:"A,B"}) 一次查背包+箱子库存，严禁逐个 list_chests；② precheck({task:"mine"|"shop"|"build"})；③ build_plot 一键开垦铺洒水器播种（带验收 diff）；④ daily_settle 一键每日收尾（早晨例行已本地自动完成，勿重复）；⑤ smelt_all / collect_machine_products / auto_load_machines / move_machine / rearrange_machines；⑥ craft_sprinklers / place_sprinklers / plan_sprinkler_grid；⑦ clear_zone / pave_path（优先于 pave_rect）；⑧ forage_and_donate；⑨ mine_prep / explore_mine（勿先 travel_to Mine） / use_bomb / ride_minecart / minecart_info / shop_hours / tool_status / restore_tools。',
-  '【农田规划与避坑铁律】① 先 farm_master_plan / get_farm_layout 看真实 LIVE 坐标；(74,36)/(82,36) 等 Cabin 建筑占地上方勿猜 place_item，搬多台机器直接调 rearrange_machines({x1:72,y1:41,x2:82,y2:48})；② 洒水器按网格零重叠，田与建筑留缝，勿砍带采集器的树；③ 下矿继续用 explore_mine({ levels: 5, start_level: ... })（火石英/金矿传 80、铁矿传 40），进洞前务必留够 ≥10 格空位（禁留种子/锭/多双靴子），禁止动辄 cancel_action 中止进行中的动作；④ 每晚睡前或空位≤6时 ship_haul 出货清包；⑤ 只在遇到真报错/卡死时用 report_to_engineer（问卷已答勿重发）；⑥ 有界面先 close_menu/dialogue/skip_event；只用 AI 存档。',
+  '【工具铁律】除草/割草/清杂草/绿雨杂草/枯作物必须用镰刀 scythe（0体力），严禁用锄头 hoe 或斧头 axe 替代；锄头只用于开垦耕地和挖远古斑点。若背包没有镰刀，先查箱子或去镇长家 ManorHouse 失物招领箱取回，不要硬清。',
+  '【农田规划与避坑铁律】① 先 farm_master_plan / get_farm_layout 看真实 LIVE 坐标；(74,36)/(82,36) 等 Cabin 建筑占地上方勿猜 place_item，搬多台机器直接调 rearrange_machines({x1:45,y1:22,x2:54,y2:29})；② 洒水器按网格零重叠，田与建筑留缝，勿砍带采集器的树；③ 下矿继续用 explore_mine({ levels: 5, start_level: ... })（火石英/金矿传 80、铁矿传 40），进洞前务必留够 ≥10 格空位（禁留种子/锭/多双靴子），禁止动辄 cancel_action 中止进行中的动作；④ 每晚睡前或空位≤6时 ship_haul 出货清包；⑤ 只在遇到真报错/卡死时用 report_to_engineer（问卷已答勿重发）；⑥ 有界面先 close_menu/dialogue/skip_event；只用 AI 存档。',
 ].join('\n')
 
 const SYSTEM_FSM = [
@@ -574,6 +619,8 @@ const SYSTEM_FSM = [
   '2. 优先落地【本体今日规划】与【主人改造任务板】（清区/修田/铺路/网格洒水器/重排机器）：如需区域坐标，先调 1 次 farm_master_plan 或 get_farm_layout 读取 LIVE 矩形坐标，再喂给 fsm_farm_plot。',
   '3. 每天早间已自动跑完晨间例行（勿重复调 fsm_morning_chores）；白天体力充足时严禁调 fsm_end_day_sleep 提前睡觉。',
   '4. 每次只调度 1 台主 fsm_* 并等待闭环验收结果后再决定下一步；只有遭遇真 bug 或无法恢复的系统阻塞时才调 report_to_engineer。',
+  '5. 工具铁律：除草/割草/清杂草/绿雨杂草/枯作物必须用镰刀 scythe（0体力），严禁用锄头 hoe 或斧头 axe 替代；缺镰刀时先找箱子或去 ManorHouse 失物招领箱取回。',
+
 ].join('\n')
 
 // ---------------------------------------------------------------------------
@@ -1057,6 +1104,46 @@ async function autoMorning(game, stateText) {
     if (!preCheck.isError && freeSlotsOf(preCheck.text) <= 2) await step('auto_store', {})
   }
   if (loc !== 'Farm') await step('travel_to', { location: 'Farm' })
+  // Drain unread mailbox letters (up to 4/morning) using live Farm mailbox coordinates (works on ALL farm maps).
+  const mailM = String(stateText || '').match(/邮箱里有\s*(\d+)\s*封未读信件/)
+  const unreadMail = mailM ? Number(mailM[1]) : 0
+  if (unreadMail > 0) {
+    let mb = parseMailboxCoords(stateText)
+    if (!mb) {
+      const f = await safeCall(game, 'get_state', {})
+      if (!f.isError) mb = parseMailboxCoords(f.text)
+    }
+    const candidates = mb ? [mb] : [{ x: 68, y: 16 }, { x: 85, y: 20 }]
+    let activeMb = null
+    for (const c of candidates) {
+      const probe = await safeCall(game, 'interact', { x: c.x, y: c.y })
+      const pt = String(probe.text || '')
+      if (!probe.isError && !/^失败[：:]/.test(pt.trimStart())) {
+        if (/对话框|LetterViewer|菜单|当前界面/.test(pt)) {
+          await safeCall(game, 'dialogue', {})
+          await safeCall(game, 'close_menu', {})
+        }
+        activeMb = c
+        break
+      }
+    }
+    let readCount = activeMb ? 1 : 0
+    if (activeMb) {
+      const toRead = Math.min(4, unreadMail)
+      for (let i = 1; i < toRead; i++) {
+        const mr = await safeCall(game, 'interact', { x: activeMb.x, y: activeMb.y })
+        const mt = String(mr.text || '')
+        if (mr.isError || /^失败[：:]/.test(mt.trimStart())) break
+        if (/对话框|LetterViewer|菜单|当前界面/.test(mt)) {
+          await safeCall(game, 'dialogue', {})
+          await safeCall(game, 'close_menu', {})
+        }
+        readCount++
+      }
+    }
+    if (readCount > 0) bits.push(`read_mail：已读 ${readCount}/${unreadMail} 封未读信（邮箱 ${activeMb.x},${activeMb.y}）`)
+    else bits.push(`read_mail：未能读到邮箱（未读 ${unreadMail} 封，候选 ${candidates.map(c => `${c.x},${c.y}`).join('/')}）`)
+  }
   await step('harvest_crops', {})
   if (raining) bits.push('water_crops：今天下雨不用浇水（省体力去下矿/钓鱼）')
   else await step('water_crops', {})
@@ -1194,12 +1281,27 @@ async function runSession(s) {
         : `已连接游戏，${allTools.length} 个工具，本轮提供 ${tools.length} 个常用工具。`,
     )
     await ensureWorldReady(game, s)
+    let activeSaveScope = null
+    try {
+      const initSt = await safeCall(game, 'get_state', {})
+      const initSaveId = initSt && !initSt.isError ? parseSaveId(initSt.text) : ''
+      activeSaveScope = ensureSaveScope(BOARD_DIR, initSaveId)
+      if (initSaveId) pushEvent(s, 'progress', `已启用存档隔离目录：saves/${activeSaveScope.saveId}（杜绝跨档/换地形串状态）`)
+    } catch {
+      activeSaveScope = ensureSaveScope(BOARD_DIR, '')
+    }
+    const scopedMilkPailFlag = activeSaveScope.paths.milkPailFlag
+    const scopedHayFlag = activeSaveScope.paths.hayFlag
+    const scopedScarecrowFlag = activeSaveScope.paths.scarecrowFlag
+    let cachedUnlocks = null
+    let cachedUnlocksTurn = -99
+    let cachedAnchors = null
     // wb2api/WorkBuddy 反代会丢弃 system 角色消息（实测 system 提示词不计入、被固定人设顶掉），
     // 但尊重 user 消息且支持 tool calling。STARDEW_FOLD_SYSTEM=1 时把 SYSTEM 指南作为首条 user
     // 消息发送（SASH++ 恒保留 systemMessage + Upper Sash + Sticky 避坑账本 + Lower Sash）。
     const systemMessage = { role: FOLD_SYSTEM ? 'user' : 'system', content: FSM_MODE ? SYSTEM_FSM : SYSTEM }
     const sash = createSashMemory({
-      persistFile: join(BOARD_DIR, 'sash-memory.json'),
+      persistFile: activeSaveScope.paths.sashMemoryFile,
       maxEpisodes: Number(process.env.AIRI_SASH_UPPER_EPISODES || 12),
       maxLowerTurns: Number(process.env.AIRI_SASH_LOWER_TURNS || 6),
       maxFailures: Number(process.env.AIRI_SASH_MAX_PITFALLS || 10),
@@ -1207,8 +1309,8 @@ async function runSession(s) {
     s.sash = sash.snapshot()
     s.fsmStats = { mode: FSM_MODE, totalCalls: 0, done: 0, precheckFail: 0, blocked: 0, partial: 0, lastFsm: null, lastCode: '' }
     const breaker = createLoopBreaker()
-    const director = DIRECTOR_MODE ? createDayDirector({ ledger: createGoalLedger({ persistFile: join(BOARD_DIR, 'goal-ledger.json') }) }) : null
-    let directorCtx = { plannedDay: '', morningDoneToday: false, milkPailNeeded: existsSync(MILK_PAIL_FLAG), hayNeeded: existsSync(HAY_FLAG), scarecrowPlaced: existsSync(SCARECROW_FLAG) }
+    const director = DIRECTOR_MODE ? createDayDirector({ ledger: createGoalLedger({ persistFile: activeSaveScope.paths.goalLedgerFile }) }) : null
+    let directorCtx = { plannedDay: '', morningDoneToday: false, milkPailNeeded: existsSync(scopedMilkPailFlag), hayNeeded: existsSync(scopedHayFlag), scarecrowPlaced: existsSync(scopedScarecrowFlag) }
     let directorDayStats = null
     let directorPlannedGoals = []
     let directorPrevDay = ''
@@ -1226,6 +1328,7 @@ async function runSession(s) {
     // asked 3 times; without this she drifts to whatever production bottleneck feels urgent and
     // ends the day with zero construction done.
     let reorgDay = ''
+    let scarecrowRecipeLockedDay = ''
     let buildFailTurn = -99
     let buildFailText = ''
     let shipFailTurn = -99
@@ -1313,7 +1416,7 @@ let hayTurn = -99
           turn, stateText: state.text, boardText: s.board || '', director, breaker, ctx: directorCtx, dayStats: directorDayStats, plannedGoals: directorPlannedGoals,
           callPlannerModel: PLANNER_ENABLED ? (msgs => callBrain(msgs[0].content)) : null,
           callTieBreakModel: process.env.DEEPSEEK_API_KEY ? (async msgs => (await chatStep(msgs, [])).message?.content || '') : null,
-          runFsm: async (fsm, fsmArgs, ps) => runFsmSkill(fsm, fsmArgs, { callTool: (tn, ta) => callGameTool(game, tn, ta, { skipVerify: true }), boardDir: BOARD_DIR, turn, day, hour: ps.hour, morningDoneToday: Boolean(day && s.morningDoneDay === day), onMilkPailNeeded: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(MILK_PAIL_FLAG, String(Date.now())); directorCtx.milkPailNeeded = true } catch {} }, onMilkPailObtained: () => { try { if (existsSync(MILK_PAIL_FLAG)) unlinkSync(MILK_PAIL_FLAG); directorCtx.milkPailNeeded = false } catch {} }, onHayNeeded: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(HAY_FLAG, String(Date.now())); directorCtx.hayNeeded = true } catch {} }, onHayObtained: () => { try { if (existsSync(HAY_FLAG)) unlinkSync(HAY_FLAG); directorCtx.hayNeeded = false } catch {} }, onScarecrowPlaced: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(SCARECROW_FLAG, String(Date.now())); directorCtx.scarecrowPlaced = true } catch {} }, onReorgDone: () => { reorgDay = day } }),
+          runFsm: async (fsm, fsmArgs, ps) => runFsmSkill(fsm, fsmArgs, { callTool: (tn, ta) => callGameTool(game, tn, ta, { skipVerify: true }), boardDir: BOARD_DIR, turn, day, hour: ps.hour, morningDoneToday: Boolean(day && s.morningDoneDay === day), onMilkPailNeeded: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(MILK_PAIL_FLAG, String(Date.now())); directorCtx.milkPailNeeded = true } catch {} }, onMilkPailObtained: () => { try { if (existsSync(MILK_PAIL_FLAG)) unlinkSync(MILK_PAIL_FLAG); directorCtx.milkPailNeeded = false } catch {} }, onHayNeeded: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(HAY_FLAG, String(Date.now())); directorCtx.hayNeeded = true } catch {} }, onHayObtained: () => { try { if (existsSync(HAY_FLAG)) unlinkSync(HAY_FLAG); directorCtx.hayNeeded = false } catch {} }, onScarecrowPlaced: () => { scarecrowRecipeLockedDay = ''; try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(SCARECROW_FLAG, String(Date.now())); directorCtx.scarecrowPlaced = true } catch {} }, onScarecrowRecipeLocked: () => { scarecrowRecipeLockedDay = day }, onReorgDone: () => { reorgDay = day } }),
         })
         directorPlannedGoals = dRes.plannedGoals
         if (!dRes.idle && dRes.fsr) {
@@ -1484,7 +1587,7 @@ let hayTurn = -99
       {
         const hour = parseClockHour(state.text)
         if (hour >= 12 && day && reorgDay !== day && turn >= 2) {
-          reorgBlock = `\n\n🏗️【今天到现在还没动过农场布局——主人明确要求优先改造，别让这一天又只剩生产】你从早上到现在做的都是生产/买卖/下矿，一块机器没挪、一格路没铺。现在立刻做一段施工（不用等全部材料齐）：①get_farm_layout 看 LIVE 的【零散孤立的机器】和【被围死的机器】→ 逐台 use_tool(pickaxe) 敲回背包 → place_item 摆进机器区 x66-71,y24-30 成排留缝；②没机器可挪就铺路：craft Wood Path/Stone Path（石头木材都够）→ place_item 从农舍门(81,18)铺到出货箱/机器区/田边；③再不行就 place_sprinklers 或回收重叠的普通洒水器。**今天必须落地至少一段，做完 get_farm_layout 自检再回去搞生产。**`
+          reorgBlock = `\n\n🏗️【今天到现在还没动过农场布局——主人明确要求优先改造，别让这一天又只剩生产】你从早上到现在做的都是生产/买卖/下矿，一块机器没挪、一格路没铺。现在立刻做一段施工（不用等全部材料齐）：①get_farm_layout 看 LIVE 的【零散孤立的机器】和【被围死的机器】→ 逐台 use_tool(pickaxe) 敲回背包 → place_item 摆进机器区 x45-54,y22-29 成排留缝；②没机器可挪就铺路：craft Wood Path/Stone Path（石头木材都够）→ place_item 从农舍门(81,18)铺到出货箱/机器区/田边；③再不行就 place_sprinklers 或回收重叠的普通洒水器。**今天必须落地至少一段，做完 get_farm_layout 自检再回去搞生产。**`
         }
       }
       // Stamina-discipline nudge (owner m44410: "今天剩余体力接近满的，极大浪费了这身体力").
@@ -1589,7 +1692,31 @@ let hayTurn = -99
       ? '\n\n🛠️【铁匠升级别用 buy，用 upgrade_tool】你刚才在 ClintUpgrade 界面买升级工具失败了（那界面只认“工具在手 + 5 个锭 + 钱”，你缺锭）。正确做法：①先在农场熔炉 smelt 够 5 个同种锭（铁锭你现在背包0、箱子3个——take_items 取出来再 smelt 补到5）②回铁匠铺用 upgrade_tool({tool:"pickaxe"})，它会自动校验并下单。别再 interact→dialogue(1)→buy 循环。\n'
       : ''
     const parsedState = parseStardewState(state.text)
+    if (turn - cachedUnlocksTurn >= 2 || !cachedUnlocks) {
+      cachedUnlocksTurn = turn
+      try {
+        const uRes = await safeCall(game, 'farm_unlocks', {})
+        if (uRes && !uRes.isError) cachedUnlocks = parseUnlocksJson(uRes.text) || cachedUnlocks
+        if (cachedUnlocks) {
+          try { writeFileSync(activeSaveScope.paths.unlockStateFile, JSON.stringify(cachedUnlocks, null, 2), 'utf8') } catch {}
+        }
+      } catch { /* older mod fallback */ }
+      if (!cachedAnchors && parsedState.location === 'Farm') {
+        try {
+          const aRes = await safeCall(game, 'farm_anchors', {})
+          if (aRes && !aRes.isError) cachedAnchors = parseAnchorsJson(aRes.text) || cachedAnchors
+        } catch { /* older mod fallback */ }
+      }
+    }
+    const unlockLines = formatUnlockBanner(cachedUnlocks)
+    const unlockBlock = unlockLines ? `\n\n🔓【关键剧情/能力解锁依赖树（代码实时读取）】\n${unlockLines}` : ''
     const economyBlock = formatEconomyBoard(parsedState)
+    const turnGuideBlock = buildTurnGuideHint(parsedState)
+    if (parsedState.location === 'Farm' && (turn - cachedBlueprintTurn >= 4 || !cachedBlueprintBlock)) {
+      cachedBlueprintTurn = turn
+      await refreshBlueprintDiffBlock(game, state.text)
+    }
+    const blueprintTurnBlock = cachedBlueprintBlock ? `\n\n${cachedBlueprintBlock}` : ''
     const reconcileBlock = formatReconcileBanner(lastTurnMismatches)
     lastTurnMismatches = []
     const turnBeforeSnap = captureStateSnapshot(parsedState)
@@ -1598,15 +1725,16 @@ let hayTurn = -99
       ? (() => {
           const fsmCandidatesBlock = `\n\n🎛️【状态机预检候选台（Dispatcher Cockpit · 代码实时状态）】\n${evaluateFsmCandidates(parsedState, {
             morningDoneToday: Boolean(day && s.morningDoneDay === day),
-            milkPailNeeded: existsSync(MILK_PAIL_FLAG),
-            hayNeeded: existsSync(HAY_FLAG),
-            scarecrowPlaced: existsSync(SCARECROW_FLAG),
+            milkPailNeeded: existsSync(scopedMilkPailFlag),
+            hayNeeded: existsSync(scopedHayFlag),
+            scarecrowPlaced: existsSync(scopedScarecrowFlag),
+            scarecrowRecipeLocked: Boolean((cachedUnlocks && cachedUnlocks.scarecrowRecipeKnown === false) || (day && scarecrowRecipeLockedDay === day)),
             boardText: s.board || '',
             reorgDoneToday: Boolean(day && reorgDay === day),
           })}`
-          return `【第 ${turn} 轮 · FSM调度模式】当前游戏状态：\n${state.text.slice(0, 4800)}${economyBlock}${reconcileBlock}${planBlock}${morningBlock}${fsmCandidatesBlock}${breaker.cockpitNote(turn)}${boardBlock}${engineerTaskBlock}${verifyFailBlock}\n\n对照【代码算账面板】【本体今日规划】与【状态机预检候选台】，挑选最合适的 1 台闭环状态机工具（fsm_*）并传入高层目标参数。`
+          return `【第 ${turn} 轮 · FSM调度模式】当前游戏状态：\n${state.text.slice(0, 4800)}${unlockBlock}${economyBlock}${reconcileBlock}${planBlock}${morningBlock}${fsmCandidatesBlock}${breaker.cockpitNote(turn)}${boardBlock}${engineerTaskBlock}${verifyFailBlock}${blueprintTurnBlock}${turnGuideBlock}\n\n对照【解锁依赖树】【代码算账面板】【本体今日规划】与【状态机预检候选台】，挑选最合适的 1 台闭环状态机工具（fsm_*）并传入高层目标参数。`
         })()
-      : `【第 ${turn} 轮】当前游戏状态：\n${state.text.slice(0, 6000)}${economyBlock}${reconcileBlock}${planBlock}${morningBlock}${dangerBlock}${lootBlock}${chestFullBlock}${furnaceBlock}${craftSearchBlock}${bagHasItBlock}${emptyTileBlock}${noopClearBlock}${paveZeroBlock}${tapperBlock}${cabinBlock}${reorgBlock}${staminaBlock}${springBlock}${shopBlock}${mineBounceBlock}${repeatFailBlock}${deadEndBlock}${shipFailBlock}${badSprinklerBlock}${buildBlock}${milkPailBlock}${hayBlock}${missingToolBlock}${emptyMachineBlock}${shortOreBlock}${smeltWrongMapBlock}${smithUpgradeBlock}${giftLimitBlock}${weaponBlock}${scarecrowBlock}${boardBlock}${engineerTaskBlock}${verifyFailBlock}\n\n对照【代码算账面板】与本体今日规划推进（没有规划就按一天节奏玩），给出这一批要做的动作（连续调用多个工具）。`
+      : `【第 ${turn} 轮】当前游戏状态：\n${state.text.slice(0, 6000)}${economyBlock}${reconcileBlock}${planBlock}${morningBlock}${dangerBlock}${lootBlock}${chestFullBlock}${furnaceBlock}${craftSearchBlock}${bagHasItBlock}${emptyTileBlock}${noopClearBlock}${paveZeroBlock}${tapperBlock}${cabinBlock}${reorgBlock}${staminaBlock}${springBlock}${shopBlock}${mineBounceBlock}${repeatFailBlock}${deadEndBlock}${shipFailBlock}${badSprinklerBlock}${buildBlock}${milkPailBlock}${hayBlock}${missingToolBlock}${emptyMachineBlock}${shortOreBlock}${smeltWrongMapBlock}${smithUpgradeBlock}${giftLimitBlock}${weaponBlock}${scarecrowBlock}${boardBlock}${engineerTaskBlock}${verifyFailBlock}${blueprintTurnBlock}${turnGuideBlock}\n\n对照【代码算账面板】与本体今日规划推进（没有规划就按一天节奏玩），给出这一批要做的动作（连续调用多个工具）。`
       const inTurnMessages = [{ role: 'user', content: turnPrompt }]
       breaker.beginTurn(turn)
       const turnTools = FSM_MODE ? breaker.filterTools(tools, turn) : tools
@@ -1680,7 +1808,9 @@ let hayTurn = -99
                   onMilkPailObtained: () => { try { if (existsSync(MILK_PAIL_FLAG)) unlinkSync(MILK_PAIL_FLAG) } catch {} },
                   onHayNeeded: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(HAY_FLAG, String(Date.now())) } catch {} },
                   onHayObtained: () => { try { if (existsSync(HAY_FLAG)) unlinkSync(HAY_FLAG) } catch {} },
-                  onScarecrowPlaced: () => { try { mkdirSync(BOARD_DIR, { recursive: true }); writeFileSync(SCARECROW_FLAG, String(Date.now())) } catch {} },
+                  onScarecrowPlaced: () => { scarecrowRecipeLockedDay = ''; try { mkdirSync(activeSaveScope.dir, { recursive: true }); writeFileSync(scopedScarecrowFlag, String(Date.now())) } catch {} },
+                  onScarecrowRecipeLocked: () => { scarecrowRecipeLockedDay = day },
+                  ccUnlocked: cachedUnlocks ? Boolean(cachedUnlocks.ccUnlocked) : undefined,
                   onReorgDone: () => { reorgDay = day },
                 })
               : await callGameTool(game, name, args)
@@ -1924,6 +2054,12 @@ let hayTurn = -99
       pushEvent(s, 'turn', `第 ${turn} 轮：${actionsThisTurn} 个动作${voice ? ' · ' + voice.slice(0, 80) : ''}`, { turn, actions: actionsThisTurn })
       // Cost observability: model calls this turn + cumulative tokens, so spend is measurable.
       log(`turn=${turn} modelCalls=${stepCalls} actions=${actionsThisTurn} cumPrompt=${totalUsage.prompt_tokens} cumCompletion=${totalUsage.completion_tokens}`)
+      try {
+        appendRotatingJsonl(join(BOARD_DIR, 'token-usage.jsonl'), JSON.stringify({
+          ts: nowIso(), session: s.id, model: MODEL, turn, modelCalls: stepCalls, actions: actionsThisTurn,
+          cumPrompt: totalUsage.prompt_tokens, cumCompletion: totalUsage.completion_tokens,
+        }))
+      } catch {}
       await sleep(TURN_GAP_MS)
     }
     s.state = 'done'

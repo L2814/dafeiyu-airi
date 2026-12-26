@@ -17,7 +17,7 @@ function makeDuolingo(): DailyHabitState {
     name: '多邻国',
     enabled: true,
     convoType: 'private',
-    convoId: 100000001,
+    convoId: 100000004,
     lightTimes: ['12:30'],
     strictStart: '21:30',
     followUpIntervalMin: 45,

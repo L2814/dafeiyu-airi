@@ -5,12 +5,23 @@
  */
 import { extractInlineStickerTags } from './qq-face-metadata'
 import { QQ_FACES, resolveQqFaceId, splitInlineFaceSegments } from './qq-faces'
+import { createQqCorrelationIds, type QqGovernanceAdapter } from './qq-governance-adapter'
 import { parseQqOutboundBubbles } from './qq-intelligence'
+import { filterMemoryEntriesForConvo } from './qq-privacy'
 import {
   compactImageTextForContext,
   formatSpeakerBlock,
   type TurnPrivilegeRole,
 } from './qq-protocol'
+import {
+  parseQqToolArguments,
+  validateQqToolArgsAgainstSchema,
+} from '../../../../headless-server/src/agent-core/dispatch.mjs'
+
+export {
+  parseQqToolArguments,
+  validateQqToolArgsAgainstSchema,
+} from '../../../../headless-server/src/agent-core/dispatch.mjs'
 
 /** Preserves confirmed receipts when a later bubble has an unknown delivery outcome. */
 export class QqPartialSendError extends Error {
@@ -46,6 +57,14 @@ export interface QqToolExecContext {
   engineer: boolean
   turnBudget: { tier: string, longform?: boolean }
   state: QqToolCallState
+  /** Optional Phase F Round 3 correlation & verified actor metadata. */
+  traceId?: string
+  turnId?: string
+  actorId?: number | string | null
+  actorVerified?: boolean
+  groupRole?: string
+  allowWrite?: boolean
+  signal?: AbortSignal
 }
 
 export interface QqToolDeps {
@@ -63,7 +82,8 @@ export interface QqToolDeps {
   validReplyMessageId: (convo: any, rawId: any) => string | number | null
   verifyOutgoingClaims: (text: string, convo: any, cfg: any) => Promise<{ text: string, blocked: boolean }>
   sendText: (convo: any, cfg: any, textOrBubbles: string | string[], quoteId?: string, atId?: string, opts?: { longform?: boolean, stickerContext?: string }) => Promise<any[]>
-  sendVoice: (convo: any, cfg: any, spoken: string) => Promise<any>
+  sendVoice: (convo: any, cfg: any, spoken: string, opts?: { mode?: 'casual' | 'recite', sourceMessageId?: string | number }) => Promise<any>
+  resolveSameConvoMessageText?: (convo: any, rawId: unknown) => string | null
   obApi: (cfg: any, action: string, params?: Record<string, unknown>) => Promise<any>
   renderOnebotSegmentText: (segs: any[] | undefined, raw: string) => string
   sanitizeNickname: (raw: unknown) => string
@@ -86,6 +106,7 @@ export interface QqToolDeps {
   readPending: () => Array<{ kind: string, text: string }>
   readSharedTasks: () => any[]
   formatSharedTask: (t: any) => string
+  listHeadlessTasks?: () => Promise<{ ok: boolean, tasks: any[] }>
   allowGroup: (cfg: any, groupId: unknown) => Promise<Record<string, unknown>>
   manageAiBlacklist: (cfg: any, args: { action?: unknown, userId?: unknown }) => Promise<Record<string, unknown>>
   convos: Map<string, any>
@@ -93,7 +114,7 @@ export interface QqToolDeps {
   desktopNotify: (cfg: any, text: string, speak: boolean) => Promise<{ spoken: boolean, notified: boolean, bytes: number }>
   readEngineerReplies: (limit?: number) => any[]
   engineerRepliesResult: (replies: any[]) => Record<string, unknown>
-  farmControl: { call: (method: string, args?: Record<string, unknown>) => Promise<any> } | null | undefined
+  farmControl: { call: (method: string, args: Record<string, unknown>) => Promise<any> } | null | undefined
   splitList: (raw: unknown) => string[] | undefined
   reminderAdd: (convo: any, args: Record<string, unknown>) => Record<string, unknown>
   readReminders: () => Array<{ id: string, at: number, text: string, firedAt?: number }>
@@ -107,12 +128,18 @@ export interface QqToolDeps {
   smartHomeInspectDevice: (args: Record<string, unknown>) => Promise<Record<string, unknown>>
   smartHomeControl: (args: Record<string, unknown>) => Promise<Record<string, unknown>>
   queryToolCatalog?: (args: Record<string, unknown>, ctx: { convo: any, cfg: any, turnRole: TurnPrivilegeRole }) => Record<string, unknown>
+  noteProactiveEvent: (cfg: any, convo: any, args: Record<string, unknown>) => Record<string, unknown>
+  listProactiveEvents: (cfg: any, convo: any, args: Record<string, unknown>) => Record<string, unknown>
+  cancelProactiveEvent: (cfg: any, convo: any, args: Record<string, unknown>) => Record<string, unknown>
   loadOkmControl: () => Promise<{
     getOkmStatus: () => Promise<Record<string, unknown>>
     launchOkm: (opts?: { action?: string, dryRun?: boolean }) => Promise<Record<string, unknown>>
     runOkmProject: (opts?: { project?: string, mode?: string, name?: string, instance?: string, restart?: boolean, closeGame?: boolean, dryRun?: boolean }) => Promise<Record<string, unknown>>
     stopOkmProject: (opts?: { project?: string, closeGame?: boolean, shutdownServe?: boolean, elevate?: boolean, dryRun?: boolean }) => Promise<Record<string, unknown>>
   }>
+  getToolSchema?: (name: string) => Record<string, any> | undefined
+  /** Optional Phase F Round 3 governance adapter for the pilot tool subset. */
+  governanceAdapter?: QqGovernanceAdapter
   loadCwagentControl: () => Promise<{
     getCwagentStatus: (opts?: { runId?: string }) => Promise<Record<string, unknown>>
     startCwagent: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>
@@ -213,11 +240,21 @@ async function handleSendMessage(args: Record<string, any>, ctx: QqToolExecConte
 
 async function handleSendVoice(args: Record<string, any>, ctx: QqToolExecContext, deps: QqToolDeps): Promise<Record<string, unknown>> {
   const { convo, cfg, batchText, creds, engineer, state } = ctx
-  const strippedVoice = deps.stripToolText(String(args.text ?? '').trim())
+  const mode: 'casual' | 'recite' = args.mode === 'recite' || args.sourceMessageId !== undefined ? 'recite' : 'casual'
+  let rawVoiceInput = String(args.text ?? '').trim()
+  if (args.sourceMessageId !== undefined && args.sourceMessageId !== null && String(args.sourceMessageId).trim() !== '') {
+    const resolved = deps.resolveSameConvoMessageText?.(convo, args.sourceMessageId)
+    if (!resolved) {
+      deps.logExchange({ event: 'skip', stage: 'perm', convo: convo.key, where: 'qq_send_voice', reason: 'source-message-not-in-convo' })
+      return { ok: false, error: '找不到当前会话里对应的 sourceMessageId（拒绝跨会话读取）。' }
+    }
+    rawVoiceInput = resolved
+  }
+  const strippedVoice = deps.stripToolText(rawVoiceInput)
   const cleanVoiceText = deps.sanitizeOutgoing(strippedVoice.text)
   if (!cleanVoiceText) return { ok: false, error: 'empty or stripped voice text' }
 
-  const audit = engineer ? null : await deps.track3Audit(creds, cfg, convo, cleanVoiceText, 'qq_send_voice', batchText)
+  const audit = engineer ? null : await deps.track3Audit(creds, cfg, convo, cleanVoiceText, 'qq_send_voice', batchText, mode === 'recite' ? 'deep' : 'surface', mode === 'recite')
   let spoken = deps.sanitizeOutgoing(!audit || audit.pass ? cleanVoiceText : audit.text)
   if (!spoken) {
     deps.logExchange({ event: 'skip', stage: String(audit?.reason ?? '').includes('humanlike') ? 'humanlike' : 'track3', convo: convo.key, where: 'qq_send_voice', reason: audit?.reason ?? 'blocked' })
@@ -226,11 +263,11 @@ async function handleSendVoice(args: Record<string, any>, ctx: QqToolExecContext
   const fact = await deps.verifyOutgoingClaims(spoken, convo, cfg)
   spoken = fact.text
   try {
-    const mid = await deps.sendVoice(convo, cfg, spoken)
+    const mid = await deps.sendVoice(convo, cfg, spoken, { mode, sourceMessageId: args.sourceMessageId })
     if (mid == null) throw new Error('voice send returned no message_id')
     state.sentAny = true
     state.lastSent = `[语音] ${spoken}`
-    return { ok: true, message_id: mid, self_checked: Boolean(audit), fact_checked: fact.blocked || undefined }
+    return { ok: true, mode, message_id: mid, used_source_ref: Boolean(args.sourceMessageId), self_checked: Boolean(audit), fact_checked: fact.blocked || undefined }
   }
   catch (error) {
     state.explicitVoiceFailed = true
@@ -265,7 +302,7 @@ async function handleFarmCall(method: string, payload: Record<string, unknown>, 
 
 function buildHandlers(): Record<string, QqToolHandler> {
   return {
-    qq_tool_index: (args, { convo, cfg, turnRole }, deps) => (
+    qq_tool_index: async (args, { convo, cfg, turnRole }, deps) => (
       deps.queryToolCatalog
         ? deps.queryToolCatalog(args, { convo, cfg, turnRole })
         : { ok: false, error: '工具目录索引未挂载' }
@@ -340,14 +377,24 @@ function buildHandlers(): Record<string, QqToolHandler> {
       const rows = deps.getRecentHistory(targetConvo, lim, days, offset)
       return { ok: rows.length > 0, count: rows.length, convo: targetConvo, text: deps.formatHistory(rows) || '（这一段没有聊天记录）' }
     },
-    qq_remember: async (args, { convo }, deps) => {
+    qq_remember: async (args, { convo, cfg, turnRole }, deps) => {
       const fact = String(args.fact ?? '').trim()
       const detail = String(args.detail ?? '').trim()
-      return fact ? deps.saveQqMemory(fact, detail || fact, convo.key) : { ok: false, error: 'fact 不能为空' }
+      if (!fact) return { ok: false, error: 'fact 不能为空' }
+      // FIX-01-H: Reject forged reserved identity/provenance fields in model args; derive origin strictly from trusted runtime context.
+      const isOwnerPriv = typeof deps.isOwnerPrivate === 'function' ? deps.isOwnerPrivate(convo, cfg) : false
+      if (!isOwnerPriv && turnRole !== 'owner') {
+        return { ok: false, error: '非主人会话禁止持久化写入长期记忆。' }
+      }
+      const trustedSourceConvo = convo.key
+      return deps.saveQqMemory(fact, detail || fact, trustedSourceConvo)
     },
-    qq_recall_memory: async (args, { cfg }, deps) => {
+    qq_recall_memory: async (args, { convo, cfg }, deps) => {
       const q = String(args.query ?? '').trim()
-      const all = deps.loadMemory(cfg).filter((e: any) => !e?.deleted && (e?.description || e?.body))
+      const all = filterMemoryEntriesForConvo(deps.loadMemory(cfg), {
+        convoKey: convo.key,
+        ownerPriv: deps.isOwnerPrivate(convo, cfg),
+      })
       let hits = q
         ? deps.retrieveMemory(all, q, 8)
         : all.slice(-8).reverse().map((e: any) => `${e.description ?? ''}${e.body && e.body !== e.description ? '：' + e.body : ''}`)
@@ -379,7 +426,19 @@ function buildHandlers(): Record<string, QqToolHandler> {
       const active = tasks.filter(t => t.status === 'running' || t.status === 'blocked' || t.status === 'pending')
       const recentDone = tasks.filter(t => t.status === 'done').slice(-3)
       const lines = [...active.map(deps.formatSharedTask), ...recentDone.map(t => `- [已完成] ${t.title}`)]
-      return lines.length ? { ok: true, count: active.length, text: lines.join('\n') } : { ok: true, count: 0, text: '（桌面那边现在没有在跑的任务）' }
+      let a1Count = 0
+      if (deps.listHeadlessTasks) {
+        const a1 = await deps.listHeadlessTasks().catch(() => ({ ok: false, tasks: [] }))
+        const a1Rows = a1.ok ? a1.tasks.slice(-5) : []
+        a1Count = a1Rows.filter((t: any) => t.state === 'running' || t.state === 'waiting' || t.state === 'pending').length
+        for (const t of a1Rows) {
+          const done = t.progress?.completed ?? 0
+          const total = t.progress?.total ?? 0
+          const tag = t.recoveredFromCrash ? '（恢复待确认）' : ''
+          lines.push(`- [A1:${t.state}] ${String(t.goal || t.id).slice(0, 80)} (${done}/${total})${tag}`)
+        }
+      }
+      return lines.length ? { ok: true, count: active.length + a1Count, text: lines.join('\n') } : { ok: true, count: 0, text: '（桌面那边现在没有在跑的任务）' }
     },
     qq_list_groups: async (_args, { cfg }, deps) => {
       try {
@@ -470,6 +529,15 @@ function buildHandlers(): Record<string, QqToolHandler> {
       state.silent = true
       deps.logExchange({ event: 'stay-silent', convo: convo.key, reason: String(args.reason ?? '').slice(0, 120) })
       return { ok: true, silent: true }
+    },
+    qq_note_event: async (args, { convo, cfg }, deps) => {
+      return deps.noteProactiveEvent(cfg, convo, args)
+    },
+    qq_list_events: async (args, { convo, cfg }, deps) => {
+      return deps.listProactiveEvents(cfg, convo, args)
+    },
+    qq_cancel_event: async (args, { convo, cfg }, deps) => {
+      return deps.cancelProactiveEvent(cfg, convo, args)
     },
     qq_report_to_engineer: async (args, _ctx, deps) => {
       const reportMsg = String(args.message ?? '').slice(0, 1500)
@@ -626,26 +694,149 @@ function recordQqToolTrace(name: string | undefined, args: Record<string, any>, 
   }
 }
 
+function resolveQqActorForGovernance(ctx: QqToolExecContext) {
+  const configuredOwnerId = ctx.cfg?.ownerId && Number(ctx.cfg.ownerId) > 0 ? Number(ctx.cfg.ownerId) : null
+  const conversationType: 'group' | 'private' = ctx.convo?.type === 'private' ? 'private' : 'group'
+  const conversationIdNum = ctx.convo?.id && Number(ctx.convo.id) > 0 ? Number(ctx.convo.id) : null
+  if (ctx.actorId !== undefined || ctx.actorVerified !== undefined) {
+    return {
+      verifiedActorId: ctx.actorId ?? null,
+      configuredOwnerId,
+      actorVerified: ctx.actorVerified === true,
+      conversationType,
+      conversationIdNum,
+      groupRole: ctx.groupRole,
+    }
+  }
+  const lines = Array.isArray(ctx.lines) ? ctx.lines : []
+  if (lines.length === 0) {
+    return { verifiedActorId: null, configuredOwnerId, actorVerified: false, conversationType, conversationIdNum, groupRole: ctx.groupRole }
+  }
+  const lastUid = Number(lines[lines.length - 1]?.userId ?? 0)
+  const validLastUid = lastUid > 0 && Number.isFinite(lastUid)
+  if (conversationType === 'private') {
+    const matchesConvo = conversationIdNum !== null && lastUid === conversationIdNum
+    return {
+      verifiedActorId: validLastUid ? lastUid : null,
+      configuredOwnerId,
+      actorVerified: validLastUid && (conversationIdNum === null || matchesConvo),
+      conversationType,
+      conversationIdNum,
+      groupRole: ctx.groupRole,
+    }
+  }
+  if (ctx.turnRole === 'owner' && configuredOwnerId) {
+    const otherDirected = lines.some(l =>
+      Number(l?.userId) !== configuredOwnerId
+      && Boolean(l?.triggers?.atBot || l?.triggers?.quotedSelf || l?.triggers?.nameHit || l?.triggers?.poke),
+    )
+    const actionable = lines.filter(l =>
+      Boolean(l?.triggers?.ownerHit || l?.triggers?.atBot || l?.triggers?.quotedSelf || l?.triggers?.nameHit),
+    )
+    const ownerVerified = !otherDirected && (
+      actionable.length > 0
+        ? actionable.every(l => Number(l?.userId) === configuredOwnerId)
+        : lines.every(l => Number(l?.userId) === configuredOwnerId)
+    )
+    if (ownerVerified) {
+      return {
+        verifiedActorId: configuredOwnerId,
+        configuredOwnerId,
+        actorVerified: true,
+        conversationType,
+        conversationIdNum,
+        groupRole: ctx.groupRole,
+      }
+    }
+    // Fail closed if caller claimed owner turnRole on a mixed/unverified group batch.
+    if (lastUid === configuredOwnerId) {
+      return { verifiedActorId: null, configuredOwnerId, actorVerified: false, conversationType, conversationIdNum, groupRole: ctx.groupRole }
+    }
+  }
+  return {
+    verifiedActorId: validLastUid ? lastUid : null,
+    configuredOwnerId,
+    actorVerified: validLastUid,
+    conversationType,
+    conversationIdNum,
+    groupRole: ctx.groupRole,
+  }
+}
+
+function extractQqResourceTargets(args: Record<string, any>) {
+  const rawOwner = args?.targetOwnerId ?? args?.ownerId ?? args?.userId
+  const rawConvoKey = args?.convoKey ?? args?.targetConvoKey
+  let targetOwnerId: string | number | null | undefined = (typeof rawOwner === 'string' || typeof rawOwner === 'number') ? rawOwner : undefined
+  const targetConvoKey = typeof rawConvoKey === 'string' && rawConvoKey.trim() ? rawConvoKey.trim() : undefined
+  if (targetOwnerId === undefined && targetConvoKey && targetConvoKey.startsWith('private:')) {
+    targetOwnerId = targetConvoKey.slice('private:'.length)
+  }
+  return { targetOwnerId, targetConvoKey }
+}
+
 export async function executeQqToolCall(
   tc: any,
   ctx: QqToolExecContext,
   deps: QqToolDeps,
 ): Promise<Record<string, unknown>> {
   const name: string | undefined = tc?.function?.name
-  let args: Record<string, any> = {}
-  try { args = JSON.parse(tc?.function?.arguments ?? '{}') } catch { /* keep {} */ }
+  const parsedArgs = parseQqToolArguments(tc?.function?.arguments)
+  if (!parsedArgs.ok) {
+    const fail = { ok: false, error: parsedArgs.error, detail: parsedArgs.detail }
+    recordQqToolTrace(name, {}, fail, ctx.state.batchToolTrace)
+    return fail
+  }
+  const args = parsedArgs.args
+  if (name) {
+    const schemaCheck = validateQqToolArgsAgainstSchema(args, deps.getToolSchema?.(name))
+    if (!schemaCheck.ok) {
+      const fail = { ok: false, error: schemaCheck.error, detail: schemaCheck.detail }
+      recordQqToolTrace(name, args, fail, ctx.state.batchToolTrace)
+      return fail
+    }
+  }
 
   let result: Record<string, any>
   try {
+    // F-R4-G2-03: Canary Safety Gate runs BEFORE legacy/governance branching in ALL modes.
+    const gate = deps.governanceAdapter?.checkCanarySafetyGate?.(name)
+    if (gate && !gate.allowed) {
+      result = { ok: false, error: gate.error, reasonCode: gate.reasonCode }
+      recordQqToolTrace(name, args, result, ctx.state.batchToolTrace)
+      return result
+    }
     const denied = deps.checkToolPermission(name, ctx.convo, ctx.cfg, ctx.turnRole, args)
     if (denied) {
       result = denied
     }
     else {
       const handler = name ? QQ_TOOL_HANDLERS[name] : undefined
-      result = handler
-        ? await handler(args, ctx, deps)
-        : { ok: false, error: `unknown tool ${String(name)}` }
+      if (!handler) {
+        result = { ok: false, error: `unknown tool ${String(name)}` }
+      }
+      else if (name && deps.governanceAdapter && deps.governanceAdapter.isPilotTool(name)) {
+        const ids = createQqCorrelationIds({
+          conversationId: String(ctx.convo?.key || 'unknown'),
+          traceId: ctx.traceId,
+          turnId: ctx.turnId,
+          toolCallId: tc?.id ? String(tc.id) : undefined,
+        })
+        const { targetOwnerId, targetConvoKey } = extractQqResourceTargets(args)
+        result = await deps.governanceAdapter.executeGoverned({
+          toolName: name,
+          args,
+          access: resolveQqActorForGovernance(ctx),
+          ids,
+          signal: ctx.signal,
+          allowWrite: ctx.allowWrite,
+          targetOwnerId,
+          targetConvoKey,
+          executor: async () => await handler(args, ctx, deps),
+        })
+      }
+      else {
+        result = await handler(args, ctx, deps)
+      }
     }
   }
   catch (error) {

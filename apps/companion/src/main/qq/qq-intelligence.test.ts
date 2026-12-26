@@ -272,10 +272,10 @@ describe('qq-intelligence dynamic routing, anti-parrot audit & local persona fal
   it('keeps private capability answers intact while still blocking fabricated group claims per sentence', () => {
     const baseInput = {
       convoType: 'private' as const,
-      convoId: 100000001,
-      knownGroupIds: new Set([200000004]),
-      groupNames: new Map([[200000004, '小鲸鱼测试群']]),
-      whitelistGroups: [200000004],
+      convoId: 100000004,
+      knownGroupIds: new Set([200000007]),
+      groupNames: new Map([[200000007, '小鲸鱼测试群']]),
+      whitelistGroups: [200000007],
       hasSpokenInGroup: () => false,
     }
 
@@ -375,7 +375,7 @@ describe('qq-intelligence dynamic routing, anti-parrot audit & local persona fal
 
     expect(isAiBotUser(3889001, [3889001, 3889002])).toBe(true)
     expect(isAiBotUser(1376012433, ['1376012433', 2569272808])).toBe(true)
-    expect(isAiBotUser(100000001, [3889001])).toBe(false)
+    expect(isAiBotUser(100000004, [3889001])).toBe(false)
 
     // Sensitive & prompt-length trigger immediate fallback without 10m global cooldown
     expect(classifyModelAttemptFailure({ finishReason: 'sensitive' })).toEqual({ kind: 'sensitive', retryNextAttempt: true, cooldownMs: 0 })

@@ -6,6 +6,7 @@ import {
   abortChat,
   fetchSessions,
   fetchState,
+  getCompanionBrainUrl,
   newSession,
   renameSession,
   sendChat,
@@ -22,7 +23,18 @@ import {
   type QqMessage,
   type QqSession,
 } from './lib/qq'
-import { mouthLevel, speak, speaking, stopSpeaking, transcribe } from './lib/voice'
+import {
+  mouthLevel,
+  setVoiceVolume,
+  speak,
+  speaking,
+  stopSpeaking,
+  transcribe,
+  voiceError,
+  voicePhase,
+  voiceProgress,
+  voiceVolume,
+} from './lib/voice'
 
 const modelSrc = 'models/deepseek-chan/大肥鱼.model3.json'
 const live2d = createLive2D()
@@ -47,8 +59,93 @@ const transcript = ref<HTMLElement | null>(null)
 // Voice is opt-in: a companion that starts talking at full volume the first
 // time it is launched is a bug, not a feature.
 const voiceOn = ref(localStorage.getItem('companion/voice') === 'on')
+const compactMode = ref(localStorage.getItem('companion/compact-mode') === 'on')
+const statusOpen = ref(false)
+const healthSnap = ref<{ brainOk: boolean | null, ttsOk: boolean | null, checkedAt: string }>({ brainOk: null, ttsOk: null, checkedAt: '' })
+const copiedId = ref('')
+const lastSpokenText = ref('')
+const chatInput = ref<HTMLTextAreaElement | null>(null)
 const recording = ref(false)
 const micHint = ref('')
+
+const companionStatus = computed(() => {
+  if (recording.value) return { label: '正在听你说话', tone: 'listen' }
+  if (voicePhase.value === 'synthesizing') return { label: '准备开口…', tone: 'voice' }
+  if (speaking.value) return { label: '正在说话', tone: 'voice' }
+  if (streaming.value) return { label: '让我想想…', tone: 'think' }
+  if (voicePhase.value === 'error') return { label: '声音暂时出了点问题', tone: 'warn' }
+  return { label: '在陪你', tone: 'idle' }
+})
+
+function fmtSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+const voiceProgressLabel = computed(() => {
+  const cur = voiceProgress.value.currentSec
+  const dur = voiceProgress.value.durationSec
+  return dur > 0 ? `${fmtSec(cur)} / ${fmtSec(dur)}` : fmtSec(cur)
+})
+
+function toggleCompactMode() {
+  compactMode.value = !compactMode.value
+  try {
+    localStorage.setItem('companion/compact-mode', compactMode.value ? 'on' : 'off')
+  }
+  catch {}
+}
+
+async function refreshHealthPopover() {
+  const base = getCompanionBrainUrl()
+  const nowStr = qqTimeFmt.format(new Date())
+  const [brainOk, ttsOk] = await Promise.all([
+    fetch(`${base}/health`, { signal: AbortSignal.timeout(2500) }).then(r => r.ok).catch(() => false),
+    fetch(`${base}/tts/status`, { signal: AbortSignal.timeout(2500) }).then(r => r.ok).catch(() => false),
+  ])
+  healthSnap.value = { brainOk, ttsOk, checkedAt: nowStr }
+}
+
+function toggleStatusPopover() {
+  statusOpen.value = !statusOpen.value
+  if (statusOpen.value) void refreshHealthPopover()
+}
+
+async function readMessageAloud(text: string) {
+  const clean = text.trim()
+  if (!clean) return
+  lastSpokenText.value = clean
+  error.value = ''
+  try {
+    await speak(clean)
+  }
+  catch (err) {
+    error.value = `语音失败：${String(err)}`
+    live2dPerformer.onSpeakingChange(false)
+  }
+}
+
+async function copyMessage(message: ChatMessage) {
+  try {
+    await navigator.clipboard.writeText(message.text)
+    copiedId.value = message.id
+    window.setTimeout(() => {
+      if (copiedId.value === message.id) copiedId.value = ''
+    }, 1500)
+  }
+  catch {}
+}
+
+function quoteMessage(message: ChatMessage) {
+  const snippet = message.text.replace(/\s+/g, ' ').trim().slice(0, 120)
+  draft.value = `「${snippet}」\n${draft.value}`
+  void nextTick(() => chatInput.value?.focus())
+}
+
+function onVolumeInput(event: Event) {
+  const val = Number((event.target as HTMLInputElement).value)
+  setVoiceVolume(val / 100)
+}
 
 // ---- QQ ----
 const qqSessions = ref<QqSession[]>([])
@@ -143,6 +240,7 @@ function onEvent(event: BrainEvent) {
       if (reply)
         void live2dPerformer.performReply(reply, voiceOn.value)
       if (voiceOn.value && reply) {
+        lastSpokenText.value = reply
         void speak(reply).catch((err) => {
           error.value = `语音失败：${String(err)}`
           live2dPerformer.onSpeakingChange(false)
@@ -448,12 +546,28 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ compact: compactMode }">
     <main class="stage">
       <Live2DScene :context="live2d" :model-src="modelSrc" :mouth-open-size="mouthLevel" :now-speaking="speaking" />
+      <div class="stage-hud">
+        <button class="status-pill" :class="companionStatus.tone" @click="toggleStatusPopover">
+          <span class="status-dot" />
+          <span>{{ companionStatus.label }}</span>
+        </button>
+        <button class="stage-toggle" :title="compactMode ? '展开聊天面板' : '纯陪伴模式'" @click="toggleCompactMode">
+          {{ compactMode ? '展开' : '收起' }}
+        </button>
+      </div>
+      <div v-if="statusOpen" class="status-popover">
+        <div class="pop-row"><span>对话服务</span><strong :class="{ ok: healthSnap.brainOk === true, bad: healthSnap.brainOk === false }">{{ healthSnap.brainOk === null ? '检测中' : (healthSnap.brainOk ? '正常' : '未连接') }}</strong></div>
+        <div class="pop-row"><span>语音服务</span><strong :class="{ ok: healthSnap.ttsOk === true, bad: healthSnap.ttsOk === false }">{{ healthSnap.ttsOk === null ? '检测中' : (healthSnap.ttsOk ? '可用' : '异常') }}</strong></div>
+        <div class="pop-row"><span>QQ 会话</span><strong>{{ qqSessions.length ? `${qqSessions.length} 个已就绪` : '未加载' }}</strong></div>
+        <div class="pop-row"><span>当前模型</span><strong>{{ model || '—' }}</strong></div>
+        <div v-if="healthSnap.checkedAt" class="pop-foot">更新于 {{ healthSnap.checkedAt }} · 仅显示真实状态</div>
+      </div>
     </main>
 
-    <aside class="panel">
+    <aside v-show="!compactMode" class="panel">
       <header class="panel-head">
         <div class="who">
           <span class="dot" :class="{ live: streaming }" />
@@ -507,17 +621,46 @@ onBeforeUnmount(() => {
             <div
               v-for="message in messages"
               :key="message.id"
-              class="bubble"
+              class="bubble-wrap"
               :class="message.role"
             >
-              {{ message.text }}
+              <div class="bubble" :class="message.role">
+                {{ message.text }}
+              </div>
+              <div v-if="message.role === 'assistant'" class="msg-actions">
+                <button class="mini-btn" title="直接朗读这条消息" @click="readMessageAloud(message.text)">
+                  朗读
+                </button>
+                <button class="mini-btn" title="复制正文" @click="copyMessage(message)">
+                  {{ copiedId === message.id ? '已复制' : '复制' }}
+                </button>
+                <button class="mini-btn" title="引用到输入框" @click="quoteMessage(message)">
+                  引用
+                </button>
+              </div>
             </div>
           </div>
 
           <p v-if="error" class="error">{{ error }}</p>
 
+          <div v-if="voicePhase !== 'idle'" class="voice-bar" :class="voicePhase">
+            <span class="voice-bar-text">
+              <template v-if="voicePhase === 'synthesizing'">正在准备语音…</template>
+              <template v-else-if="voicePhase === 'playing'">正在朗读 {{ voiceProgressLabel }}</template>
+              <template v-else>语音没生成成功（文字照常保留）</template>
+            </span>
+            <button v-if="voicePhase === 'error' && lastSpokenText" class="mini-btn" @click="readMessageAloud(lastSpokenText)">
+              重试
+            </button>
+            <button v-if="voicePhase === 'playing' || voicePhase === 'synthesizing'" class="mini-btn danger" @click="stopSpeaking('cancel')">
+              停止
+            </button>
+            <span v-else-if="voiceError" class="voice-err-detail" :title="voiceError">{{ voiceError }}</span>
+          </div>
+
           <footer class="composer">
             <textarea
+              ref="chatInput"
               v-model="draft"
               rows="2"
               placeholder="和她说点什么…"
@@ -525,6 +668,10 @@ onBeforeUnmount(() => {
             />
             <div class="composer-actions">
               <span class="model-chip">{{ model || '—' }}</span>
+              <label class="vol-ctrl" :title="`音量 ${Math.round(voiceVolume * 100)}%`">
+                <span>音</span>
+                <input type="range" min="0" max="100" :value="Math.round(voiceVolume * 100)" @input="onVolumeInput">
+              </label>
               <span v-if="micHint" class="mic-hint">{{ micHint }}</span>
               <button class="ghost" :class="{ on: recording }" title="说话给她听" @click="toggleMic">
                 {{ recording ? '停录' : '说话' }}
@@ -956,5 +1103,152 @@ onBeforeUnmount(() => {
 .stop {
   background: #fee2e2;
   color: #b91c1c;
+}
+
+/* UI-UX-01: Stage status capsule, popover, message quick actions, voice control bar */
+.stage-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.status-pill,
+.stage-toggle {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(8px);
+  color: #334155;
+  font-size: 12px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.status-pill.idle .status-dot { background: #818cf8; }
+.status-pill.think .status-dot { background: #3b82f6; }
+.status-pill.listen .status-dot { background: #10b981; }
+.status-pill.voice .status-dot { background: #8b5cf6; }
+.status-pill.warn .status-dot { background: #f59e0b; }
+
+.status-popover {
+  position: absolute;
+  top: 48px;
+  left: 12px;
+  width: 220px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 6;
+  font-size: 12px;
+}
+
+.pop-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #64748b;
+}
+
+.pop-row strong { color: #0f172a; font-weight: 500; }
+.pop-row strong.ok { color: #059669; }
+.pop-row strong.bad { color: #b91c1c; }
+
+.pop-foot {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f5f9;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bubble-wrap.user { align-items: flex-end; }
+.bubble-wrap.assistant { align-items: flex-start; }
+
+.msg-actions {
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  padding-left: 2px;
+}
+
+.bubble-wrap:hover .msg-actions,
+.msg-actions:focus-within {
+  opacity: 1;
+}
+
+.mini-btn {
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #475569;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.mini-btn:hover { background: #f1f5f9; color: #0f172a; }
+.mini-btn.danger { border-color: #fecaca; color: #b91c1c; background: #fef2f2; }
+
+.voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 11px;
+  border-top: 1px solid #eef2f7;
+  background: #f5f3ff;
+  color: #5b21b6;
+}
+
+.voice-bar.error {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.voice-bar-text { font-weight: 500; flex: none; }
+.voice-err-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.75; }
+
+.vol-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.vol-ctrl input[type="range"] {
+  width: 58px;
+  accent-color: #6366f1;
 }
 </style>

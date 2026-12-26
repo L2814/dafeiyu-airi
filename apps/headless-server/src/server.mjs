@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -258,6 +258,7 @@ export async function createHeadlessServer(envOverride) {
     onEvent: ev => broadcast('xiaoai', ev),
   })
   const gamesController = createHeadlessGamesController(envOverride || process.env, {
+    listenPort: cfg.port,
     getFleetExtras: () => ({
       updatedAt: new Date().toISOString(),
       teamMessages: readTeamMessages(cfg, { limit: 25 }),
@@ -710,6 +711,123 @@ export async function createHeadlessServer(envOverride) {
         catch (err) {
           return json(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) })
         }
+      }
+      // A1-HARDENING-01: Single-writer PersistentTaskStore endpoints with strict
+      // fail-closed auth (separate 32-byte token from HMAC key), Host/Origin checks,
+      // rate/capacity limits, and disabled external `/step` mutation endpoint.
+      if (pathname === '/tasks' || pathname.startsWith('/tasks/')) {
+        const A1_ALLOWED_KINDS = new Set(['recite', 'health_check', 'readonly_report'])
+        const A1_MAX_TASKS = 100
+        const A1_MAX_BODY_BYTES = 16 * 1024
+        const A1_TOKEN_PATH = process.env.AIRI_TASKS_TOKEN_FILE || 'C:\\tmp\\airi-qq-brain\\a1-tasks.token'
+
+        const hostHdr = String(req.headers.host || '').trim().toLowerCase()
+        const hostOk = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/.test(hostHdr)
+        if (!hostOk) return json(res, 403, { ok: false, error: 'invalid_host' }, req)
+
+        const originHdr = String(req.headers.origin || '').trim().toLowerCase()
+        if (originHdr && !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/.test(originHdr)) {
+          return json(res, 403, { ok: false, error: 'cross_origin_denied' }, req)
+        }
+
+        let expectedToken = String(process.env.AIRI_TASKS_TOKEN || '').trim()
+        if (!expectedToken) {
+          try {
+            if (existsSync(A1_TOKEN_PATH)) expectedToken = readFileSync(A1_TOKEN_PATH, 'utf8').trim()
+          }
+          catch { expectedToken = '' }
+        }
+        if (expectedToken.length < 32) {
+          return json(res, 503, { ok: false, error: 'tasks_auth_not_configured' }, req)
+        }
+        const rawAuth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
+          || String(req.headers['x-airi-tasks-token'] || '').trim()
+        const aBuf = Buffer.from(rawAuth, 'utf8')
+        const eBuf = Buffer.from(expectedToken, 'utf8')
+        if (aBuf.length !== eBuf.length || !timingSafeEqual(aBuf, eBuf)) {
+          return json(res, 401, { ok: false, error: 'tasks_unauthorized' }, req)
+        }
+
+        // Sliding 60s rate limit on mutating /tasks calls.
+        if (req.method === 'POST') {
+          const nowTs = Date.now()
+          if (!globalThis.__airiTasksMutTimestamps) globalThis.__airiTasksMutTimestamps = []
+          const tsList = globalThis.__airiTasksMutTimestamps
+          while (tsList.length && nowTs - tsList[0] > 60_000) tsList.shift()
+          if (tsList.length >= 30) return json(res, 429, { ok: false, error: 'tasks_rate_limited' }, req)
+          const contentLen = Number(req.headers['content-length'] || 0)
+          if (Number.isFinite(contentLen) && contentLen > A1_MAX_BODY_BYTES) {
+            return json(res, 413, { ok: false, error: 'tasks_body_too_large' }, req)
+          }
+          tsList.push(nowTs)
+        }
+
+        // Explicitly disable external `/step` mutations: step state transitions stay internal to HeadlessServer.
+        if (pathname.endsWith('/step')) {
+          return json(res, 403, { ok: false, error: 'step_endpoint_disabled' }, req)
+        }
+
+        if (!engine?.taskStore) return json(res, 503, { ok: false, error: 'task_store_unavailable' }, req)
+
+        if (pathname === '/tasks' && req.method === 'GET') {
+          const state = url.searchParams.get('state') || undefined
+          const rows = engine.taskStore.listTasks(state ? { state } : {}).slice(-50).map(t => ({
+            id: t.id,
+            goal: String(t.goal || '').slice(0, 120),
+            state: t.state,
+            recoveredFromCrash: Boolean(t.recoveredFromCrash),
+            updatedAt: t.updatedAt,
+            progress: engine.taskStore.getProgress(t.id),
+          }))
+          return json(res, 200, { ok: true, tasks: rows }, req)
+        }
+        if (pathname === '/tasks' && req.method === 'POST') {
+          const allExisting = engine.taskStore.listTasks({})
+          if (allExisting.length >= A1_MAX_TASKS) {
+            return json(res, 429, { ok: false, error: 'tasks_capacity_reached' }, req)
+          }
+          const body = await readJsonBody(req)
+          if (JSON.stringify(body || {}).length > A1_MAX_BODY_BYTES) {
+            return json(res, 413, { ok: false, error: 'tasks_body_too_large' }, req)
+          }
+          const kind = String(body?.kind || '').trim()
+          if (!A1_ALLOWED_KINDS.has(kind)) {
+            return json(res, 403, { ok: false, error: `disallowed_task_kind:${kind || 'empty'}` }, req)
+          }
+          if (body?.id !== undefined && !/^[A-Za-z0-9_:-]{1,80}$/.test(String(body.id))) {
+            return json(res, 400, { ok: false, error: 'invalid_task_id' }, req)
+          }
+          const rawSteps = Array.isArray(body?.steps) ? body.steps.slice(0, 20) : []
+          const resCreate = engine.taskStore.createTask({
+            id: body?.id ? String(body.id) : undefined,
+            goal: String(body?.goal || kind).slice(0, 200),
+            ownerId: body?.ownerId,
+            convoHash: String(body?.convoHash || '').slice(0, 64),
+            steps: rawSteps.map((s, idx) => ({
+              id: String(s?.id || `s${idx}`).slice(0, 64),
+              title: String(s?.title || s?.id || `step-${idx}`).slice(0, 120),
+              idempotent: Boolean(s?.idempotent),
+              maxAttempts: Number.isFinite(Number(s?.maxAttempts)) ? Math.min(3, Math.max(1, Number(s.maxAttempts))) : 2,
+            })),
+          })
+          if (!resCreate.ok) return json(res, 409, resCreate, req)
+          return json(res, 200, { ok: true, task: resCreate.task }, req)
+        }
+        if (req.method === 'GET') {
+          const taskId = pathname.slice('/tasks/'.length).trim()
+          if (!/^[A-Za-z0-9_:-]{1,80}$/.test(taskId)) return json(res, 400, { ok: false, error: 'invalid_task_id' }, req)
+          const task = engine.taskStore.getTask(taskId)
+          if (!task) return json(res, 404, { ok: false, error: 'task_not_found' }, req)
+          return json(res, 200, { ok: true, task, progress: engine.taskStore.getProgress(taskId) }, req)
+        }
+        if (pathname.endsWith('/cancel') && req.method === 'POST') {
+          const taskId = pathname.slice('/tasks/'.length, -'/cancel'.length).trim()
+          if (!/^[A-Za-z0-9_:-]{1,80}$/.test(taskId)) return json(res, 400, { ok: false, error: 'invalid_task_id' }, req)
+          const body = await readJsonBody(req).catch(() => ({}))
+          const out = engine.taskStore.requestCancel(taskId, String(body?.reason || 'owner_cancel').slice(0, 80))
+          return json(res, out?.ok === false ? 404 : 200, out, req)
+        }
+        return json(res, 405, { ok: false, error: 'method_not_allowed' }, req)
       }
       if (pathname === '/games/milestones') {
         return json(res, 200, { ok: true, milestones: {} })

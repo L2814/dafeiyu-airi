@@ -35,8 +35,8 @@ const DEFAULT_CONTEXT_DIR = 'C:\\tmp\\airi-qq-context'
  * file verbatim when it exists; the live renderer card is only a fallback.
  */
 const PERSONA_CARD_PATH = 'C:\\tmp\\airi-merged-card.json'
-const DEFAULT_OWNER_ID = 100000001
-const DEFAULT_SELF_ID = 100000002
+const DEFAULT_OWNER_ID = 100000004
+const DEFAULT_SELF_ID = 100000001
 /** One call reads at most this many bytes; a backlog is drained over several ticks. */
 const DEFAULT_MAX_BYTES = 512 * 1024
 const HARD_MAX_BYTES = 2 * 1024 * 1024

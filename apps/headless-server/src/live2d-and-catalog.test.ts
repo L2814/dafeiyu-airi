@@ -203,10 +203,18 @@ describe('Live2D control tool, Tool Catalog slimming & progressive Lite disclosu
     expect(agentsMd).toContain('TOOLS.md')
     expect(agentsMd).not.toContain('bgi_doctor')
     expect(agentsMd).not.toContain('helper_weather')
+    expect(agentsMd).toContain('不要整读')
+    expect(agentsMd).toContain('最多 1–2 次')
+    expect(agentsMd).toContain('直接文字回答')
+    expect(agentsMd).toContain('tool_index')
+    expect(agentsMd).toContain('limit ≤ 8')
+    expect(agentsMd).toContain('只读相关片段')
     expect(existsSync(join(srv.cfg.workspaceDir, 'TOOLS.md'))).toBe(true)
     const toolsMd = readFileSync(join(srv.cfg.workspaceDir, 'TOOLS.md'), 'utf8')
     expect(toolsMd).toContain('live2d_perform')
     expect(toolsMd).toContain('helper_weather')
+    expect(toolsMd).toContain('tool_index')
+    expect(toolsMd).toContain('只读相关片段，勿整读全文')
 
     // Lite chat: step 0 sends tiny core tool set; tool_index("天气") unlocks helper_weather for step 1
     const chat = await fetch(`${base}/chat`, {
@@ -226,5 +234,82 @@ describe('Live2D control tool, Tool Catalog slimming & progressive Lite disclosu
     expect(seenToolBatches[0]).not.toContain('helper_weather')
     expect(seenToolBatches[0].length).toBeLessThanOrEqual(9)
     expect(seenToolBatches[1]).toContain('helper_weather')
+  })
+
+  it('caps memory_recall limit and truncates long description/body', async () => {
+    const dir = makeTempDir('airi-memory-recall-')
+    const memoryDir = join(dir, 'memory')
+    mkdirSync(memoryDir, { recursive: true })
+    const longDescription = `测试记忆 ${'长'.repeat(260)}`
+    const longBody = `正文 ${'内容'.repeat(220)}`
+    const legacyTitle = `测试记忆 legacy ${'旧'.repeat(260)}`
+    const legacyContent = `旧正文 ${'文'.repeat(400)}`
+    const memories = Array.from({ length: 12 }, (_, i) => {
+      if (i === 0) {
+        return { id: `mem-test-${i}`, description: longDescription, body: longBody, importance: 5 }
+      }
+      if (i === 1) {
+        return { id: 'mem-legacy-1', title: legacyTitle, content: legacyContent, importance: 3 }
+      }
+      return { id: `mem-test-${i}`, description: `测试记忆 条目 ${i}`, body: `正文 条目 ${i}`, importance: 5 }
+    })
+    writeFileSync(join(memoryDir, 'memories.json'), JSON.stringify(memories), 'utf8')
+
+    const srv = await createHeadlessServer({
+      AIRI_DATA_DIR: dir,
+      AIRI_HOST: '127.0.0.1',
+      AIRI_PORT: '0',
+      AIRI_ENGINE: 'lite',
+      AIRI_NO_DESKTOP_AUTODETECT: '1',
+    })
+    const started = await srv.start()
+    cleanups.push(() => srv.stop())
+    const base = `http://127.0.0.1:${started.port}`
+
+    async function recall(args) {
+      const rpc = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'memory_recall', arguments: args },
+        }),
+      }).then(r => r.json())
+      expect(rpc.result.isError).toBeFalsy()
+      return JSON.parse(rpc.result.content[0].text)
+    }
+
+    const capped = await recall({ query: '测试记忆', limit: 50 })
+    expect(capped.total).toBe(12)
+    expect(capped.filtered).toBe(12)
+    expect(capped.items.length).toBe(8)
+    for (const item of capped.items) {
+      expect(item.description.length).toBeLessThanOrEqual(200)
+      expect(item.body.length).toBeLessThanOrEqual(300)
+    }
+    const longItem = capped.items.find(item => item.id === 'mem-test-0')
+    expect(longItem.truncated).toBe(true)
+    expect(longItem.description.endsWith('…')).toBe(true)
+    expect(longItem.description.length).toBe(200)
+    expect(longItem.body.endsWith('…')).toBe(true)
+    expect(longItem.body.length).toBe(300)
+    const legacyItem = capped.items.find(item => item.id === 'mem-legacy-1')
+    expect(legacyItem.description.startsWith('测试记忆 legacy')).toBe(true)
+    expect(legacyItem.description.endsWith('…')).toBe(true)
+    expect(legacyItem.description.length).toBe(200)
+    expect(legacyItem.body.startsWith('旧正文')).toBe(true)
+    expect(legacyItem.body.endsWith('…')).toBe(true)
+    expect(legacyItem.body.length).toBe(300)
+    expect(legacyItem.truncated).toBe(true)
+    expect(legacyItem).not.toHaveProperty('title')
+    expect(legacyItem).not.toHaveProperty('content')
+    const normalItem = capped.items.find(item => item.id === 'mem-test-2')
+    expect(normalItem.truncated).toBe(false)
+    expect(normalItem.description).toBe('测试记忆 条目 2')
+    expect((await recall({ query: '测试记忆', limit: 0 })).items.length).toBe(1)
+    expect((await recall({ query: '测试记忆', limit: -5 })).items.length).toBe(1)
+    expect((await recall({ query: '测试记忆' })).items.length).toBe(8)
   })
 })

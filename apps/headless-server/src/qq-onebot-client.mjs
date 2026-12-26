@@ -8,6 +8,16 @@ import {
   syncPersonaAgentsMd,
 } from './memory-store.mjs'
 import { applyRegexPipeline, compilePromptPack, ensurePersonaPack } from './prompt-orchestration.mjs'
+import { sanitizeNickname } from './agent-core/protocol.mjs'
+import { SessionSerialQueue } from './agent-core/queue.mjs'
+import { runNoToolAgentTurn } from './agent-core/workflow.mjs'
+
+function promptNickname(nick, userId) {
+  const cleanNick = sanitizeNickname(nick)
+  if (cleanNick) return cleanNick
+  const numericUserId = Number(userId)
+  return Number.isSafeInteger(numericUserId) && numericUserId > 0 ? String(numericUserId) : '用户'
+}
 
 function extractOnebotTextAndImages(ev, selfId) {
   const segs = Array.isArray(ev.message) ? ev.message : []
@@ -73,6 +83,7 @@ export function createHeadlessQqClient(cfg, engine, env = process.env) {
   let reconnectTimer = null
   let stopped = false
   let backoffMs = 3000
+  const replyQueue = new SessionSerialQueue({ maxDepth: 24, ttlMs: 120_000 })
   const status = {
     mode: env.AIRI_DISABLE_HEADLESS_ONEBOT_WS === '1' ? 'desktop-companion' : 'standalone-ws',
     wsConnected: false,
@@ -82,8 +93,9 @@ export function createHeadlessQqClient(cfg, engine, env = process.env) {
     lastError: '',
   }
 
-  async function maybeAutoReply(qqCfg, convo, incomingNick, incomingText, isGroup, atBot) {
+  async function maybeAutoReply(qqCfg, convo, incomingNick, incomingUserId, incomingText, isGroup, atBot) {
     try {
+      const modelIncomingNick = promptNickname(incomingNick, incomingUserId)
       if (qqCfg.quietAll) return
       if (qqCfg.selfId && convo === `private:${qqCfg.selfId}`) return
 
@@ -96,29 +108,43 @@ export function createHeadlessQqClient(cfg, engine, env = process.env) {
       const memHits = loadMemories(cfg, incomingText, 5).items.map(m => `- ${m.description}: ${m.body}`).join('\n')
       const recent = listQqMessages(cfg, convo, 12).map(m => ({
         role: m.isSelf ? 'assistant' : 'user',
-        content: m.isSelf ? m.text : `${m.nick}: ${m.text}`,
+        content: m.isSelf ? m.text : `${promptNickname(m.nick, m.userId)}: ${m.text}`,
       }))
       const compiled = compilePromptPack(pack, {
         channel: 'qq',
-        userName: incomingNick,
+        userName: modelIncomingNick,
         userInput: incomingText,
         recentMessages: recent,
         memoriesText: memHits,
-        capabilityBlock: `你正在 QQ ${isGroup ? '群聊' : '私聊'} 中简短自然地回复「${incomingNick}」，不要输出工具名、JSON 或长篇说教。`,
+        capabilityBlock: `你正在 QQ ${isGroup ? '群聊' : '私聊'} 中简短自然地回复「${modelIncomingNick}」，不要输出工具名、JSON 或长篇说教。`,
       })
       const messagesForModel = [
         ...(recent.length <= 2 ? compiled.exampleMessages : []),
         ...recent,
       ]
-      const rawReply = await engine.completeQqReply(compiled.systemPrompt, messagesForModel)
-      if (!rawReply || rawReply === 'SILENT' || rawReply === '沉默') return
-      const reply = applyRegexPipeline(rawReply, pack.regexRules, {
-        placement: 'output',
-        channel: 'qq',
-        userName: incomingNick,
-        charName: compiled.charName,
-      }).text.trim()
-      if (!reply || reply === 'SILENT' || reply === '沉默') return
+      const ownerId = Number(qqCfg.ownerId || 0)
+      const targetId = Number(convo.split(':')[1] || 0)
+      const turn = await runNoToolAgentTurn({
+        message: {
+          sessionId: convo,
+          channel: 'qq',
+          identity: { userId: incomingUserId, displayName: incomingNick },
+          text: incomingText,
+          triggers: { atBot, nameHit },
+        },
+        ids: { selfId: Number(qqCfg.selfId || 0), ownerId },
+        isOwnerPrivate: !isGroup && ownerId > 0 && targetId === ownerId,
+        activeModel: 'headless-qq',
+        complete: () => engine.completeQqReply(compiled.systemPrompt, messagesForModel),
+        transformOutput: rawReply => applyRegexPipeline(rawReply, pack.regexRules, {
+          placement: 'output',
+          channel: 'qq',
+          userName: modelIncomingNick,
+          charName: compiled.charName,
+        }).text.trim(),
+      })
+      const reply = turn.response.segments[0]?.text || ''
+      if (!reply) return
       await sendQqMessage(cfg, convo, reply)
     }
     catch (err) {
@@ -163,9 +189,15 @@ export function createHeadlessQqClient(cfg, engine, env = process.env) {
     })
 
     if (allowReply && status.mode === 'standalone-ws') {
-      void maybeAutoReply(qqCfg, convo, nick, text, isGroup, atBot).catch(err => {
-        status.lastError = err instanceof Error ? err.message : String(err)
-      })
+      const queued = replyQueue.enqueue(convo, () => maybeAutoReply(qqCfg, convo, nick, Number(ev.user_id || 0), text, isGroup, atBot))
+      if (!queued.accepted) {
+        status.lastError = `reply queue full (${convo})`
+      }
+      else {
+        void queued.done.catch(err => {
+          status.lastError = err instanceof Error ? err.message : String(err)
+        })
+      }
     }
     return { handled: true, convo }
   }

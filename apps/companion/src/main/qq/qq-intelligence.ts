@@ -5,8 +5,10 @@ import {
   applyRegexPipeline,
   buildPromptMessages,
   compilePromptPack,
-  ensurePersonaPack,
   sanitizeSpeechText,
+} from '../../../../headless-server/src/agent-core/prompt-compiler.mjs'
+import {
+  ensurePersonaPack,
   type CompiledPromptPack,
   type NormalizedRegexRule,
 } from '../../../../headless-server/src/prompt-orchestration.mjs'
@@ -326,6 +328,8 @@ export function auditQqSemanticDraft(opts: {
   incoming?: string
   recentSelf: string[]
   quotedScene?: boolean
+  skipRepeatSelf?: boolean
+  skipParrot?: boolean
   tier?: 'surface' | 'deep'
   longform?: boolean
 }): SemanticAuditResult {
@@ -356,7 +360,7 @@ export function auditQqSemanticDraft(opts: {
   }
 
   // 2) Self-repetition against last 12 turns (substring + bigram similarity).
-  if (!opts.quotedScene) {
+  if (!opts.quotedScene && !opts.skipRepeatSelf) {
     const nc = normSemantic(raw)
     for (const prev of opts.recentSelf.slice(-12)) {
       const np = normSemantic(prev)
@@ -382,7 +386,7 @@ export function auditQqSemanticDraft(opts: {
   }
 
   // 5) Pure parroting of incoming user sentence (`>= 74%` bigram overlap with very few original chars).
-  if (!opts.quotedScene && opts.incoming) {
+  if (!opts.quotedScene && !opts.skipParrot && opts.incoming) {
     const incLines = String(opts.incoming)
       .split(/\r?\n/)
       .map(l => l.replace(/^\[\d{2}:\d{2}\][^:：]*[:：]\s*/, '').replace(/^[\u3000\s]+/, '').trim())
@@ -780,6 +784,9 @@ export function buildQqTimeSenseBlock(latestIncomingTs: number | undefined, nowT
 export interface SlangMatch {
   term: string
   meaning: string
+  usagePolicy?: 'usable' | 'understand-only'
+  risk?: string
+  usage?: string
 }
 
 /** Match group slang dictionary entries (array or key->meaning object) against the current turn text. */
@@ -794,20 +801,28 @@ export function matchSlangEntries(rawSlang: unknown, corpus: string, limit = 6):
       const row = item as Record<string, unknown>
       const term = String(row.term ?? row.word ?? row.slang ?? row.name ?? '').trim()
       const meaning = String(row.meaning ?? row.desc ?? row.definition ?? row.explanation ?? '').replace(/\s+/g, ' ').trim()
-      if (term && meaning) pairs.push({ term, meaning: meaning.slice(0, 100) })
+      const rawPolicy = String(row.usagePolicy ?? '').trim().toLowerCase()
+      const usagePolicy: 'usable' | 'understand-only' = rawPolicy === 'understand-only' ? 'understand-only' : 'usable'
+      const risk = typeof row.risk === 'string' && row.risk.trim() ? row.risk.trim().slice(0, 40) : undefined
+      const usage = typeof row.usage === 'string' && row.usage.trim() ? row.usage.trim().slice(0, 60) : undefined
+      if (term && meaning) pairs.push({ term, meaning: meaning.slice(0, 100), usagePolicy, risk, usage })
     }
   }
   else if (typeof rawSlang === 'object') {
     for (const [k, v] of Object.entries(rawSlang as Record<string, unknown>)) {
       const term = String(k).trim()
+      const isObj = Boolean(v && typeof v === 'object')
       const meaning = typeof v === 'string'
         ? v
-        : (v && typeof v === 'object' ? String((v as any).meaning ?? (v as any).desc ?? (v as any).explanation ?? '') : '')
+        : (isObj ? String((v as any).meaning ?? (v as any).desc ?? (v as any).explanation ?? '') : '')
+      const rawPolicy = isObj ? String((v as any).usagePolicy ?? '').trim().toLowerCase() : ''
+      const usagePolicy: 'usable' | 'understand-only' = rawPolicy === 'understand-only' ? 'understand-only' : 'usable'
       const cleanMeaning = meaning.replace(/\s+/g, ' ').trim()
-      if (term && cleanMeaning) pairs.push({ term, meaning: cleanMeaning.slice(0, 100) })
+      if (term && cleanMeaning) pairs.push({ term, meaning: cleanMeaning.slice(0, 100), usagePolicy })
     }
   }
 
+  // Prefer exact/longer term hits first so specific memes win over short substrings.
   const seen = new Set<string>()
   const matched: SlangMatch[] = []
   for (const item of pairs) {
@@ -821,9 +836,45 @@ export function matchSlangEntries(rawSlang: unknown, corpus: string, limit = 6):
   return matched
 }
 
-export function formatSlangBlock(matched: SlangMatch[]): string {
+export function formatSlangBlock(
+  matched: SlangMatch[],
+  opts: { maxChars?: number, allowActiveSlang?: boolean } = {},
+): string {
   if (!matched.length) return ''
-  return `【群黑话/梗词参考（别生硬解释，顺着用或看懂就行）】\n${matched.map(m => `- ${m.term}：${m.meaning}`).join('\n')}`
+  const maxChars = Math.max(120, opts.maxChars ?? 420)
+  const allowActive = opts.allowActiveSlang !== false
+  const usable = allowActive ? matched.filter(m => m.usagePolicy !== 'understand-only') : []
+  const understandOnly = allowActive
+    ? matched.filter(m => m.usagePolicy === 'understand-only')
+    : matched
+
+  const sections: string[] = []
+  let used = 0
+  if (understandOnly.length) {
+    const lines: string[] = []
+    for (const m of understandOnly) {
+      const line = `- ${m.term}：${m.meaning}`
+      if (lines.length > 0 && used + line.length > maxChars) break
+      lines.push(line)
+      used += line.length
+    }
+    if (lines.length) {
+      sections.push(`【群黑话/梗词（仅理解含义，严禁主动使用或强行玩梗）】\n${lines.join('\n')}`)
+    }
+  }
+  if (usable.length && used < maxChars) {
+    const lines: string[] = []
+    for (const m of usable) {
+      const line = `- ${m.term}：${m.meaning}`
+      if (lines.length > 0 && used + line.length > maxChars) break
+      lines.push(line)
+      used += line.length
+    }
+    if (lines.length) {
+      sections.push(`【群黑话/梗词（贴合语境时可自然顺着用，不强求）】\n${lines.join('\n')}`)
+    }
+  }
+  return sections.join('\n\n')
 }
 
 export interface GroupSpeakerRef {

@@ -264,9 +264,9 @@ describe('OneBot face metadata', () => {
     } = await import('./qq-face-metadata')
 
     const pool = [
-      { id: '100000002_0_0_0_567BC219EA5D1A33B25622336A0B4C8E_0_0', md5: 'a', url: 'https://p.qpic.cn/1', desc: '九宫格恶搞银帕梗图，调侃离谱行为与围观吃瓜', uses: 0, at: 0 },
-      { id: '100000002_0_0_0_B08E_0_0', md5: 'b', url: 'https://p.qpic.cn/2', desc: '粉发女孩趴在墙边，探头围观', uses: 2, at: 100 },
-      { id: '100000002_0_0_0_C3A2_0_0', md5: 'c', url: 'https://p.qpic.cn/3', desc: 'X', uses: 0, at: 0 },
+      { id: '100000001_0_0_0_567BC219EA5D1A33B25622336A0B4C8E_0_0', md5: 'a', url: 'https://p.qpic.cn/1', desc: '九宫格恶搞银帕梗图，调侃离谱行为与围观吃瓜', uses: 0, at: 0 },
+      { id: '100000001_0_0_0_B08E_0_0', md5: 'b', url: 'https://p.qpic.cn/2', desc: '粉发女孩趴在墙边，探头围观', uses: 2, at: 100 },
+      { id: '100000001_0_0_0_C3A2_0_0', md5: 'c', url: 'https://p.qpic.cn/3', desc: 'X', uses: 0, at: 0 },
     ]
     expect(isStickerCandidateSafe(pool[0])).toBe(false)
     expect(isStickerCandidateSafe(pool[1])).toBe(true)

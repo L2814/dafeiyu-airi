@@ -141,9 +141,9 @@ const RELATIVE_UNITS = {
   hrs: 3600000,
   hour: 3600000,
   hours: 3600000,
-  d: 86400000,
-  day: 86400000,
-  days: 86400000,
+  d: 200000006,
+  day: 200000006,
+  days: 200000006,
   毫秒: 1,
   秒: 1000,
   秒钟: 1000,
@@ -151,7 +151,7 @@ const RELATIVE_UNITS = {
   分钟: 60000,
   小时: 3600000,
   时: 3600000,
-  天: 86400000,
+  天: 200000006,
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +472,7 @@ function recipientKey(task, cfg) {
     const gid = Number(task.groupId || cfg.scheduleGroupId || (Array.isArray(cfg.whitelistGroups) ? cfg.whitelistGroups[0] : 0))
     return `group:${gid || 0}`
   }
-  return `private:${Number(cfg.ownerId || 100000001)}`
+  return `private:${Number(cfg.ownerId || 100000004)}`
 }
 
 // ---------------------------------------------------------------------------
@@ -728,7 +728,7 @@ async function fireTask(task, due) {
       logFire({ ...baseLog, ok: true, action: 'send_group_msg', groupId: gid, messageId, text })
     }
     else {
-      const ownerId = Number(cfg.ownerId || 100000001)
+      const ownerId = Number(cfg.ownerId || 100000004)
       const useVoice = task.target === 'qq.private.voice' || Boolean(task.voice)
       messageId = await sendOneBot(cfg, 'private', ownerId, text, useVoice)
       logFire({

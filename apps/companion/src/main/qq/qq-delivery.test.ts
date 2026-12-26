@@ -51,6 +51,7 @@ async function settle(ms = 5000) { await vi.advanceTimersByTimeAsync(ms) }
 function textOf(body: typeof sends[number]) { return body.message.filter(x => x.type === 'text').map(x => x.data.text).join('') }
 
 beforeEach(async () => {
+  process.env.AIRI_QQ_ALLOW_STORE_INIT = '1'
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
   vi.stubGlobal('WebSocket', Socket)

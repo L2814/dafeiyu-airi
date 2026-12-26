@@ -231,7 +231,7 @@ function readQqConfig() {
       return JSON.parse(fs.readFileSync(QQ_CONFIG_PATH, 'utf8'))
   }
   catch {}
-  return { httpUrl: 'http://127.0.0.1:3000', ownerId: 100000001, selfId: 100000002, whitelistGroups: [] }
+  return { httpUrl: 'http://127.0.0.1:3000', ownerId: 100000004, selfId: 100000001, whitelistGroups: [] }
 }
 
 function readSessionsIndex() {
@@ -302,8 +302,8 @@ function parseQqHistoryRecords() {
   let st
   try { st = fs.statSync(QQ_HISTORY_PATH) }
   catch { return { cfg, byConvo: new Map(), sessionStats: new Map(), recentAll: [] } }
-  const selfId = Number(cfg.selfId || 100000002)
-  const ownerId = Number(cfg.ownerId || 100000001)
+  const selfId = Number(cfg.selfId || 100000001)
+  const ownerId = Number(cfg.ownerId || 100000004)
   const cacheKey = `${st.mtimeMs}:${st.size}:${selfId}:${ownerId}`
   if (qqHistoryCache.key === cacheKey && qqHistoryCache.data)
     return { cfg, ...qqHistoryCache.data }
@@ -392,10 +392,10 @@ function parseQqHistoryRecords() {
   return { cfg, ...data }
 }
 
-function appendQqSync(sender, text, userId = 100000001, convo = null, kind = 'chat') {
+function appendQqSync(sender, text, userId = 100000004, convo = null, kind = 'chat') {
   try {
     const cfg = readQqConfig()
-    const targetConvo = convo || `private:${cfg.ownerId || 100000001}`
+    const targetConvo = convo || `private:${cfg.ownerId || 100000004}`
     const isGroup = targetConvo.startsWith('group:')
     // bug4：每条历史都带 kind。chat=真实聊天，work=任务/总线/调度器/执行器中间叙述。
     const resolvedKind = normalizeQqKind(kind) || 'chat'
@@ -404,7 +404,7 @@ function appendQqSync(sender, text, userId = 100000001, convo = null, kind = 'ch
       ts: Date.now(),
       convo: targetConvo,
       type: isGroup ? 'group' : 'private',
-      id: Number(targetConvo.split(':')[1] || cfg.ownerId || 100000001),
+      id: Number(targetConvo.split(':')[1] || cfg.ownerId || 100000004),
       userId,
       nick: sender,
       text: String(text || '').slice(0, 1500),
@@ -1085,22 +1085,30 @@ async function probeGame(spec) {
   const entry = fleet.get(spec.id)
   let online = false
   let summary = '未连接'
-  try {
-    const res = await fetch(`http://127.0.0.1:${spec.port}/health`, { signal: AbortSignal.timeout(1200) })
-    if (res.ok) {
+  const probeMcp = async (timeoutMs) => {
+    const m = await fetch(`http://127.0.0.1:${spec.port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (m.ok) {
       online = true
-      summary = (await res.text()).slice(0, 120) || '在线'
+      summary = 'MCP 在线'
+    }
+  }
+  try {
+    if (spec.id === 'stardew') {
+      await probeMcp(3000)
     }
     else {
-      const m = await fetch(`http://127.0.0.1:${spec.port}/mcp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        signal: AbortSignal.timeout(1200),
-      })
-      if (m.ok) {
+      const res = await fetch(`http://127.0.0.1:${spec.port}/health`, { signal: AbortSignal.timeout(2000) })
+      if (res.ok) {
         online = true
-        summary = 'MCP 在线'
+        summary = (await res.text()).slice(0, 120) || '在线'
+      }
+      else {
+        await probeMcp(2500)
       }
     }
   }
@@ -1471,7 +1479,7 @@ async function pumpOpenCodeEvents() {
         case 'session.execution.succeeded': {
           if (busyTurn?.text) {
             // bug4 修复：执行器中间叙述（英文思考流/任务过程）不再写进 QQ 历史。
-            // 原实现 appendQqSync('大肥鱼小姐', busyTurn.text, 100000002) 会让
+            // 原实现 appendQqSync('大肥鱼小姐', busyTurn.text, 100000001) 会让
             // "I'll start by reading the SOP..." 这类过程文字混进私聊，已移除；
             // 只保留会话元信息，历史里只允许 qq-onebot 真正发出去的聊天内容。
             recordSessionMeta(d.sessionID || currentSession, { lastPreview: busyTurn.text.slice(0, 80), model: activeModel })
@@ -1973,7 +1981,7 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES }, async (req
     // 显式声明 kind/source 的按声明；没声明的按文本特征兜底，不再默认当成聊天。
     const requestedKind = normalizeQqKind(body.kind) || normalizeQqKind(body.source)
     const chatKind = requestedKind || (looksLikeWorkHistoryText(text) ? 'work' : 'chat')
-    appendQqSync('主人', text, 100000001, null, chatKind)
+    appendQqSync('主人', text, 100000004, null, chatKind)
     if (chatKind === 'work')
       log('qq-history work turn:', String(text).slice(0, 60).replace(/\s+/g, ' '))
     if (brainMode === 'plugin') {
@@ -2202,14 +2210,14 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES }, async (req
     const { cfg, sessionStats } = parseQqHistoryRecords()
     const groupNames = readGroupNames()
     const map = new Map()
-    const ownerConvo = `private:${cfg.ownerId || 100000001}`
+    const ownerConvo = `private:${cfg.ownerId || 100000004}`
     map.set(ownerConvo, {
       convo: ownerConvo,
       type: 'private',
-      id: Number(cfg.ownerId || 100000001),
-      title: `主人私聊 (${cfg.ownerId || 100000001})`,
+      id: Number(cfg.ownerId || 100000004),
+      title: `主人私聊 (${cfg.ownerId || 100000004})`,
       name: '主人私聊',
-      avatar: userAvatarUrl(cfg.ownerId || 100000001),
+      avatar: userAvatarUrl(cfg.ownerId || 100000004),
       lastText: '点击查看与主人的跨端对话',
       lastTs: '',
       lastTsMs: 0,
@@ -2248,13 +2256,13 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES }, async (req
         existing.lastTsMs = s.lastTsMs
         existing.lastTs = s.lastTs
         existing.lastText = s.lastText
-        if (s.type === 'private' && !s.lastIsSelf && s.targetId !== Number(cfg.ownerId || 100000001) && s.lastNick)
+        if (s.type === 'private' && !s.lastIsSelf && s.targetId !== Number(cfg.ownerId || 100000004) && s.lastNick)
           existing.title = `${s.lastNick} (${s.targetId})`
       }
       map.set(s.convo, existing)
     }
     const sessions = [...map.values()].sort((a, b) => b.lastTsMs - a.lastTsMs)
-    return json(res, 200, { sessions, selfId: cfg.selfId || 100000002, ownerId: cfg.ownerId || 100000001 })
+    return json(res, 200, { sessions, selfId: cfg.selfId || 100000001, ownerId: cfg.ownerId || 100000004 })
   }
 
   if (url.pathname === '/qq/image' && req.method === 'GET') {
@@ -2326,9 +2334,9 @@ const server = http.createServer({ maxHeaderSize: MAX_HEADER_BYTES }, async (req
     try {
       const sent = await sendQqMessage({ convo: { kind, id: numId }, text, cfg, ttsUrl: TTS_URL })
       if (sent.kind === 'voice')
-        appendQqSync('大肥鱼小姐', `[语音] ${sent.text}`, Number(cfg.selfId || 100000002), convo, 'chat')
+        appendQqSync('大肥鱼小姐', `[语音] ${sent.text}`, Number(cfg.selfId || 100000001), convo, 'chat')
       else
-        appendQqSync('大肥鱼小姐', sent.text, Number(cfg.selfId || 100000002), convo, 'chat')
+        appendQqSync('大肥鱼小姐', sent.text, Number(cfg.selfId || 100000001), convo, 'chat')
       return json(res, 200, { ok: true, message_id: sent.messageId, kind: sent.kind })
     }
     catch (err) {

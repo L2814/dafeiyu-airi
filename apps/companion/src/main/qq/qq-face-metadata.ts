@@ -308,7 +308,9 @@ export function isStickerCandidateSafe(
 export function isTechnicalTroubleshootingText(text: string): boolean {
   const clean = String(text ?? '').trim()
   if (!clean) return false
-  return /(?:Gesture\s*Manager|权重|绑骨|骨骼|蒙皮|Shader|Poiyomi|liltoon|Unity|Blender|报错|堆栈|崩溃|异常|编译|端口|API|网关|Token|境外卡|支付|配置|脚本|参数|bug|安装失败)/i.test(clean)
+  if (/(?:报错|堆栈|崩溃|编译失败|安装失败|NullReference|SyntaxError|TypeError|Traceback|Exception)/i.test(clean)) return true
+  const hits = clean.match(/(?:Gesture\s*Manager|权重|绑骨|骨骼|蒙皮|Shader|Poiyomi|liltoon|Unity|Blender|异常|编译|端口|API|网关|Token|境外卡|支付|配置|脚本|参数|bug)/gi) || []
+  return hits.length >= 2
 }
 
 /** Filter auto-collected incoming images so UI screenshots and photos never pollute the sticker library. */
@@ -456,9 +458,10 @@ export function inferCompanionStickerHint(replyText: string, incomingText = ''):
     { re: /🥺|\[委屈\]|委屈|欺负|好惨|心疼|呜呜|羡慕|哭了/, hint: '委屈 害羞 流泪' },
     { re: /\[比心\]|\[爱心\]|贴贴|抱抱|撒娇|最喜欢|蹭蹭|乖|好呀|晚安/, hint: '贴贴 撒娇 比心' },
     { re: /🐳|🫧|大肥鱼|本鱼|小鲸鱼|肥鱼|尾巴/, hint: '鲸鱼 大肥鱼 可爱' },
-    { re: /\[doge\]|\[斜眼笑\]|笑死|离谱|好家伙|先笑为敬|内测|难绷|逆天|想得美|麻了|吐槽|闹脾气|乐死|乐子|笑不活/, hint: '调侃 装傻 恶搞' },
+    { re: /\[doge\]|\[斜眼笑\]|笑死|离谱|好家伙|先笑为敬|内测|难绷|逆天|想得美|麻了|吐槽|闹脾气|乐死|乐子|笑不活|绷不住|啊这|真行/, hint: '调侃 装傻 恶搞' },
     { re: /\[惊讶\]|怎么会这样|吓死|离大谱|慌了|完了|崩了|？{1,2}$/, hint: '怎么会这样 慌张' },
-    { re: /\[赞\]|哈哈哈哈|好耶|太香|绝了|厉害|牛|棒|嘿嘿|不错|稳/, hint: '开心 吐舌 点赞 卖萌' },
+    { re: /\[赞\]|哈哈哈哈|好耶|太香|绝了|厉害|牛|棒|嘿嘿|不错|稳|懂了|冲|行吧|哎呀|哦吼|嗯哼/, hint: '开心 吐舌 点赞 卖萌' },
+    { re: /(?:哼|嘿|捏|嘛|哒|啦|咯|欸|耶)[~～!！。]*$/, hint: '可爱 卖萌 吐舌' },
   ]
   for (const r of rules) {
     if (r.re.test(reply)) return r.hint

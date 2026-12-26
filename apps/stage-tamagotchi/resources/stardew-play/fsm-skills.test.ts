@@ -698,4 +698,145 @@ describe('FSM Skills & Dispatcher Cockpit', () => {
     expect(fakeNoPlant.fsmResult.status).toBe(FSM_STATUS.BLOCKED)
     expect(fakeNoPlant.fsmResult.code).toBe('NO_SEEDS_PLANTED')
   })
+
+  it('places a Chest already in bag before crafting, allows backpack purchase when full, and avoids empty gift_info', async () => {
+    // 1. Bag full (0 free slots) with a Chest already inside -> places it directly without calling craft!
+    const calls1: string[] = []
+    let placedChest = false
+    const shipRes = await runFsmSkill('fsm_ship_and_tidy', { craft_chest_if_full: true, deep_tidy: true }, {
+      callTool: async (name) => {
+        calls1.push(name)
+        if (name === 'get_state') {
+          return {
+            text: makeState({
+              freeSlots: placedChest ? 5 : 0,
+              bagLines: placedChest
+                ? ['0: 斧头', '1: 锄头', '2: 十字镐', '3: 喷壶']
+                : ['0: 斧头', '1: 锄头', '2: 十字镐', '3: 喷壶', '4: 宝箱', '5: 木材 x78', '6: 纤维 x29'],
+            }),
+            isError: false,
+          }
+        }
+        if (name === 'list_chests') return { text: placedChest ? '(82,21) 宝箱' : '失败：还没有放过箱子', isError: !placedChest }
+        if (name === 'get_farm_layout') return { text: '空地 (82,21) (83,21)', isError: false }
+        if (name === 'place_item') { placedChest = true; return { text: '摆放成功', isError: false } }
+        if (name === 'auto_store') return { text: '已存入木材等', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(calls1).toContain('place_item')
+    expect(calls1).not.toContain('craft')
+    expect(shipRes.fsmResult.status).toBe(FSM_STATUS.DONE)
+    expect(shipRes.fsmResult.code).toBe('SHIP_AND_TIDY_OK')
+
+    // 2. Backpack upgrade uses SeedShop (7,18) interact even when freeSlots === 0
+    const calls2: Array<[string, Record<string, unknown>]> = []
+    let upgradedBag = false
+    const buyRes = await runFsmSkill('fsm_shop_and_build', { action: 'buy', shop: 'SeedShop', item: '背包' }, {
+      callTool: async (name, args) => {
+        calls2.push([name, args])
+        if (name === 'get_state') return { text: makeState({ day: '第 1 年 夏 14 日 10:00', gold: upgradedBag ? 1773 : 3773, freeSlots: upgradedBag ? 12 : 0 }), isError: false }
+        if (name === 'shop_hours') return { text: '皮埃尔杂货店 09:00-17:00 营业中', isError: false }
+        if (name === 'interact') { upgradedBag = true; return { text: '对话框：是否花 2000g 升级 24 格背包？选项：0:购买', isError: false } }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(calls2.some(([n, a]) => n === 'interact' && a.x === 7 && a.y === 18)).toBe(true)
+    expect(calls2.some(([n]) => n === 'buy')).toBe(false)
+    expect(buyRes.fsmResult.status).toBe(FSM_STATUS.DONE)
+    expect(buyRes.fsmResult.code).toBe('BACKPACK_UPGRADED')
+
+    // 3. Social auto mode never invokes gift_info({}) without npc
+    const calls3: Array<[string, Record<string, unknown>]> = []
+    const socRes = await runFsmSkill('fsm_social_and_festival', { mode: 'auto' }, {
+      callTool: async (name, args) => {
+        calls3.push([name, args])
+        if (name === 'get_state') return { text: makeState(), isError: false }
+        if (name === 'get_board') return { text: '【近期生日】\n  · 3 天后 夏17日：山姆生日', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(calls3.some(([n]) => n === 'gift_info')).toBe(false)
+    expect(socRes.fsmResult.status).toBe(FSM_STATUS.DONE)
+    expect(socRes.fsmResult.summary).toContain('山姆生日')
+  })
+
+  it('guards weeding without a scythe and explains SeedShop backpack upgrade failure', async () => {
+    // 1. Missing scythe everywhere during weed-only master_clear -> PRECHECK_FAIL/MISSING_SCYTHE
+    const noScytheCalls: string[] = []
+    const noScytheRes = await runFsmSkill('fsm_farm_plot', { mode: 'master_clear', include_trees: false, x1: 86, y1: 13, x2: 91, y2: 26 }, {
+      callTool: async (name) => {
+        noScytheCalls.push(name)
+        if (name === 'get_state') return { text: makeState({ bagLines: ['0: 斧头', '1: 锄头', '2: 十字镐', '3: 喷壶'] }), isError: false }
+        if (name === 'item_index') return { text: '镰刀：背包 0，箱子 0，共 0', isError: false }
+        if (name === 'get_farm_layout') return { text: '杂草10', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(noScytheRes.fsmResult.status).toBe(FSM_STATUS.PRECHECK_FAIL)
+    expect(noScytheRes.fsmResult.code).toBe('MISSING_SCYTHE')
+    expect(noScytheCalls).not.toContain('clear_zone')
+
+    // 2. Scythe in chest -> auto take_items before clear_zone
+    const chestScytheCalls: string[] = []
+    const chestScytheRes = await runFsmSkill('fsm_farm_plot', { mode: 'master_clear', include_trees: false, x1: 86, y1: 13, x2: 91, y2: 26 }, {
+      callTool: async (name) => {
+        chestScytheCalls.push(name)
+        if (name === 'get_state') return { text: makeState({ bagLines: ['0: 斧头', '1: 锄头', '2: 十字镐', '3: 喷壶'] }), isError: false }
+        if (name === 'item_index') return { text: '镰刀：背包 0，箱子 1，共 1', isError: false }
+        if (name === 'get_farm_layout') return { text: '杂草10', isError: false }
+        if (name === 'clear_zone') return { text: '清理了 8/8 处', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(chestScytheCalls).toContain('take_items')
+    expect(chestScytheCalls).toContain('clear_zone')
+    expect(chestScytheRes.fsmResult.status).toBe(FSM_STATUS.DONE)
+
+    // 3. SeedShop (7,18) backpack upgrade fails cleanly with LOW_GOLD if < 2000g
+    const bpLowRes = await runFsmSkill('fsm_shop_and_build', { action: 'buy', location: 'SeedShop', item: '背包扩容' }, {
+      callTool: async (name) => {
+        if (name === 'get_state') return { text: makeState({ gold: 1251, freeSlots: 4 }), isError: false }
+        if (name === 'shop_hours') return { text: '皮埃尔杂货店 09:00-17:00 营业中', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(bpLowRes.fsmResult.status).toBe(FSM_STATUS.PRECHECK_FAIL)
+    expect(bpLowRes.fsmResult.code).toBe('LOW_GOLD')
+
+    // 4. Blocks buying seeds that cannot mature before season end
+    const lateSeedRes = await runFsmSkill('fsm_shop_and_build', { action: 'buy', location: 'SeedShop', item: '甜瓜种子', count: 10 }, {
+      callTool: async (name) => {
+        if (name === 'get_state') return { text: makeState({ day: '第 1 年 夏 20 日 10:00', gold: 3000, freeSlots: 6 }), isError: false }
+        if (name === 'shop_hours') return { text: '皮埃尔杂货店 09:00-17:00 营业中', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(lateSeedRes.fsmResult.status).toBe(FSM_STATUS.PRECHECK_FAIL)
+    expect(lateSeedRes.fsmResult.code).toBe('SEED_SEASON_MISMATCH')
+
+    // 5. Morning chores auto-reads up to 3 unread letters at Farm (85,20)
+    let mailReads = 0
+    const mornRes = await runFsmSkill('fsm_morning_chores', { force: true }, {
+      callTool: async (name, args) => {
+        if (name === 'get_state') return { text: `${makeState({ location: 'Farm', freeSlots: 6 })}\n邮箱里有 5 封未读信件：邮箱在 Farm 的 (85,20)`, isError: false }
+        if (name === 'interact' && args.x === 85 && args.y === 20) { mailReads++; return { text: '对话框：威利送你一把竹鱼竿', isError: false } }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(mailReads).toBe(3)
+    expect(mornRes.fsmResult.status).toBe(FSM_STATUS.DONE)
+    expect(mornRes.fsmResult.summary).toContain('已读信 3 封')
+
+    // 6. mine_prep showing "武器❌缺 镐子✅ ... 还缺武器/镐子" must report MISSING_WEAPON, not MISSING_PICKAXE
+    const mpRes = await runFsmSkill('fsm_mine_expedition', { levels: 5 }, {
+      callTool: async (name) => {
+        if (name === 'get_state') return { text: makeState({ freeSlots: 8 }), isError: false }
+        if (name === 'mine_prep') return { text: '成功：现在 武器❌缺 镐子✅ 石头13个。还缺武器/镐子，先解决再下矿（武器去冒险者公会买）。', isError: false }
+        return { text: 'ok', isError: false }
+      },
+    })
+    expect(mpRes.fsmResult.status).toBe(FSM_STATUS.PRECHECK_FAIL)
+    expect(mpRes.fsmResult.code).toBe('MISSING_WEAPON')
+  })
 })

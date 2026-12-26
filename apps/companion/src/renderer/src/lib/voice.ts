@@ -5,6 +5,26 @@ import { getCompanionBrainUrl } from './brain'
 export const speaking = ref(false)
 /** 0..1 mouth opening, driven by the loudness of the playing audio. */
 export const mouthLevel = ref(0)
+/** Real playback/synthesis lifecycle for UI-UX-01 status capsule & voice bar. */
+export type VoicePhase = 'idle' | 'synthesizing' | 'playing' | 'error'
+export const voicePhase = ref<VoicePhase>('idle')
+export const voiceError = ref('')
+export const voiceProgress = ref<{ currentSec: number, durationSec: number }>({ currentSec: 0, durationSec: 0 })
+
+function loadInitialVolume(): number {
+  try {
+    const raw = localStorage.getItem('companion/voice-level')
+    if (raw !== null) {
+      const n = Number(raw)
+      if (Number.isFinite(n)) return Math.min(1, Math.max(0, n))
+    }
+    if (localStorage.getItem('companion/voice-volume') === 'mute') return 0
+  }
+  catch {}
+  return 1
+}
+
+export const voiceVolume = ref<number>(loadInitialVolume())
 
 let audio: HTMLAudioElement | null = null
 let ctx: AudioContext | null = null
@@ -14,6 +34,16 @@ let speechCounter = 0
 let activeSpeechId: string | null = null
 let activeSpeechSeq = 0
 let lastMilltinaPushMs = 0
+
+export function setVoiceVolume(level: number) {
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(level) ? level : 1))
+  voiceVolume.value = clamped
+  try {
+    localStorage.setItem('companion/voice-level', String(clamped))
+  }
+  catch {}
+  if (audio) audio.volume = clamped
+}
 
 function pushMilltinaSpeech(state: 'start' | 'frame' | 'stop' | 'cancel', speechId: string, seq: number, v: number) {
   try {
@@ -116,6 +146,9 @@ export async function speak(text: string, voice?: string) {
   if (!clean)
     return
   stopSpeaking()
+  voicePhase.value = 'synthesizing'
+  voiceError.value = ''
+  voiceProgress.value = { currentSec: 0, durationSec: 0 }
   try {
     const res = await fetch(`${getCompanionBrainUrl()}/tts`, {
       method: 'POST',
@@ -129,9 +162,15 @@ export async function speak(text: string, voice?: string) {
       throw new Error('TTS returned empty audio')
     objectUrl = URL.createObjectURL(blob)
     audio = new Audio(objectUrl)
-    // Silencing aid: lets the pipeline be exercised without waking the house.
-    if (localStorage.getItem('companion/voice-volume') === 'mute')
-      audio.volume = 0
+    // Respect persisted slider volume (and legacy mute flag).
+    audio.volume = localStorage.getItem('companion/voice-volume') === 'mute' ? 0 : voiceVolume.value
+    audio.addEventListener('timeupdate', () => {
+      if (!audio) return
+      voiceProgress.value = {
+        currentSec: Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
+        durationSec: Number.isFinite(audio.duration) ? audio.duration : 0,
+      }
+    })
     ctx = ctx ?? new AudioContext()
     if (ctx.state === 'suspended')
       await ctx.resume()
@@ -142,6 +181,7 @@ export async function speak(text: string, voice?: string) {
     src.connect(analyser)
     analyser.connect(ctx.destination)
     speaking.value = true
+    voicePhase.value = 'playing'
     activeSpeechId = `voice-${Date.now()}-${++speechCounter}`
     activeSpeechSeq = 0
     lastMilltinaPushMs = 0
@@ -152,6 +192,8 @@ export async function speak(text: string, voice?: string) {
   }
   catch (err) {
     stopSpeaking('cancel')
+    voicePhase.value = 'error'
+    voiceError.value = String(err instanceof Error ? err.message : err).slice(0, 120)
     throw err
   }
 }
@@ -164,6 +206,9 @@ export function stopSpeaking(reason?: 'stop' | 'cancel' | unknown) {
     activeSpeechSeq = 0
   }
   speaking.value = false
+  if (voicePhase.value === 'playing' || voicePhase.value === 'synthesizing')
+    voicePhase.value = 'idle'
+  voiceProgress.value = { currentSec: 0, durationSec: 0 }
   mouthLevel.value = 0
   stopAnimation()
   if (audio) {
@@ -177,7 +222,7 @@ export function stopSpeaking(reason?: 'stop' | 'cancel' | unknown) {
   }
 }
 
-;(globalThis as any).__companionVoice = { mouthLevel, speaking, speak, stopSpeaking, transcribe }
+;(globalThis as any).__companionVoice = { mouthLevel, speaking, voicePhase, voiceVolume, voiceProgress, setVoiceVolume, speak, stopSpeaking, transcribe }
 
 /** Send a recorded clip to the local brain's whisper endpoint. */
 export async function transcribe(blob: Blob, filename = 'mic.webm'): Promise<string> {

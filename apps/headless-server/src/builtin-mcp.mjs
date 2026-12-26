@@ -478,8 +478,14 @@ export const BUILTIN_TOOLS = [
     },
     {
       name: 'memory_recall',
-      description: 'Search AIRI long-term persistent memories.',
-      inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } } },
+      description: 'Search AIRI long-term persistent memories. Single item description over 200 chars or body over 300 chars is truncated with "…" and truncated=true; use a more specific query if you need more detail.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Specific keywords to search memories' },
+          limit: { type: 'number', description: 'Max results, default 8, max 8' },
+        },
+      },
     },
     {
       name: 'memory_save',
@@ -626,7 +632,7 @@ export const BUILTIN_TOOLS = [
     },
     {
       name: 'qq_read',
-      description: 'Read recent QQ chat messages from a conversation (e.g. private:100000001 or group:200000002).',
+      description: 'Read recent QQ chat messages from a conversation (e.g. private:100000004 or group:200000008).',
       inputSchema: { type: 'object', properties: { convo: { type: 'string' }, limit: { type: 'number' } } },
     },
     {
@@ -708,7 +714,7 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
     return [...staticTools, ...remote]
   }
 
-  async function callTool(name, args = {}) {
+  async function callTool(name, args = {}, runtimeContext = null) {
     if (name === 'tool_index') {
       return queryToolCatalog(cfg, args, {
         builtinTools: staticTools,
@@ -742,8 +748,46 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
       }
       return await xiaoaiController.speakCustom(args)
     }
-    if (name === 'memory_recall') return loadMemories(cfg, args.query || '', args.limit || 10)
-    if (name === 'memory_save') return { ok: true, item: addMemoryItem(cfg, args.description, args.body || '', args.importance || 5) }
+    if (name === 'memory_recall') {
+      const requested = args.limit == null || args.limit === '' ? 8 : Number(args.limit)
+      const limit = Number.isFinite(requested) ? Math.min(8, Math.max(1, Math.trunc(requested))) : 8
+      const result = loadMemories(cfg, args.query || '', limit)
+      return {
+        ...result,
+        items: result.items.map((item) => {
+          const description = String(item.description ?? item.title ?? '')
+          const body = String(item.body ?? item.content ?? '')
+          const out = {
+            id: item.id,
+            description: description.length > 200 ? `${description.slice(0, 199)}…` : description,
+            body: body.length > 300 ? `${body.slice(0, 299)}…` : body,
+            importance: item.importance,
+            createdAt: item.createdAt,
+            source: item.source,
+            truncated: description.length > 200 || body.length > 300,
+          }
+          for (const key of Object.keys(out)) {
+            if (out[key] === undefined) delete out[key]
+          }
+          return out
+        }),
+      }
+    }
+    if (name === 'memory_save') {
+      // FIX-01-H: Build provenance strictly from separate runtimeContext — NEVER from model-supplied args!
+      const safeArgs = args && typeof args === 'object' ? args : {}
+      const trustedCtx = runtimeContext && typeof runtimeContext === 'object' && runtimeContext.sourceConvo && runtimeContext.sourceActor
+        ? {
+            scope: runtimeContext.scope || 'owner',
+            sourceConvo: String(runtimeContext.sourceConvo),
+            sourceActor: String(runtimeContext.sourceActor),
+            sourceRuntime: String(runtimeContext.sourceRuntime || 'headless-mcp'),
+            sourceEventId: runtimeContext.sourceEventId ? String(runtimeContext.sourceEventId) : null,
+          }
+        : null
+      const meta = safeArgs.layer ? { layer: safeArgs.layer } : {}
+      return { ok: true, item: addMemoryItem(cfg, safeArgs.description, safeArgs.body || '', safeArgs.importance || 5, 'headless', meta, trustedCtx) }
+    }
     if (name === 'schedule_list') return { schedules: listSchedules(cfg) }
     if (name === 'schedule_create') return { ok: true, schedule: createSchedule(cfg, args) }
     if (name === 'schedule_delete') return { ok: deleteSchedule(cfg, args.id) }

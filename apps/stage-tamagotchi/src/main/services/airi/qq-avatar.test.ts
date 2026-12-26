@@ -11,7 +11,7 @@ describe('QQ avatar URL guard', () => {
     for (const id of ['', ' 1', '1/../x', 'https://evil.test', '1'.repeat(21)])
       expect(isValidQqId(id)).toBe(false)
     expect(qqAvatarUrl('user', '123456')).toBe('https://q1.qlogo.cn/g?b=qq&nk=123456&s=100')
-    expect(qqAvatarUrl('group', '200000004')).toBe('https://p.qlogo.cn/gh/200000004/200000004/100')
+    expect(qqAvatarUrl('group', '200000007')).toBe('https://p.qlogo.cn/gh/200000007/200000007/100')
     expect(qqAvatarUrl('user', '1/evil')).toBeUndefined()
   })
 })

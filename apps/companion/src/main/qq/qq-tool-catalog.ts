@@ -15,6 +15,7 @@ export const QQ_CORE_TOOL_NAMES = new Set<string>([
   'qq_stay_silent',
   'qq_recall_memory',
   'qq_recent_history',
+  'qq_note_event',
   'qq_tool_index',
 ])
 
@@ -22,7 +23,7 @@ export const QQ_TOOL_INDEX_DEF = {
   type: 'function',
   function: {
     name: 'qq_tool_index',
-    description: '检索并解锁 QQ 扩展工具目录（发图/收表情/查记忆/记事/搜网页/历史检索/画图/提醒/智能家居/OK脚本管家/星露谷/货币战争等）。遇到非常规能力需求时先按关键词查询，命中工具会在下一轮自动可用。',
+    description: '检索并解锁 QQ 扩展工具目录（发图/收表情/查记忆/记事/搜网页/历史检索/画图/提醒/事件待办/智能家居/OK脚本管家/星露谷/货币战争等）。遇到非常规能力需求时先按关键词查询，命中工具会在下一轮自动可用。',
     parameters: {
       type: 'object',
       properties: {
@@ -71,6 +72,11 @@ const KEYWORD_ALIASES: Record<string, string[]> = {
   刚才那张图: ['recall_image'],
   提醒: ['reminder_add', 'reminder_list', 'reminder_cancel'],
   闹钟: ['reminder_add'],
+  事件: ['note_event', 'list_events', 'cancel_event'],
+  到时候: ['note_event', 'list_events'],
+  记一下: ['note_event'],
+  记下: ['note_event'],
+  将来: ['note_event', 'list_events'],
   群: ['list_groups', 'peek_group', 'allow_group', 'get_group_history'],
   黑名单: ['manage_blacklist'],
   屏蔽: ['manage_blacklist'],

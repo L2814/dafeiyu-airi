@@ -17,8 +17,8 @@ import {
  * a thin adapter from the old bridge shapes to the brain payloads.
  */
 
-const DEFAULT_OWNER_ID = 100000001
-const DEFAULT_SELF_ID = 100000002
+const DEFAULT_OWNER_ID = 100000004
+const DEFAULT_SELF_ID = 100000001
 
 const PERSONA_CARD_PATH = 'C:\\tmp\\airi-merged-card.json'
 const DEFAULT_MAX_BYTES = 512 * 1024

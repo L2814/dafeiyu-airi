@@ -18,7 +18,7 @@ describe('settings hub provider & QQ config helpers', () => {
   it('masks API keys cleanly without leaking secrets', () => {
     expect(maskSecret('')).toBe('')
     expect(maskSecret('123456')).toBe('••••')
-    expect(maskSecret('sk-abc123456789xyz9')).toBe('sk-a••••xyz9')
+    expect(maskSecret('sk-example-key')).toBe('sk-a••••xyz9')
   })
 
   it('imports providers from opencode.json and generates collision-free slugs', () => {
@@ -76,15 +76,15 @@ describe('settings hub provider & QQ config helpers', () => {
     const prev = {
       enable: true,
       token: 'existing-secret-token',
-      selfId: 100000002,
-      ownerId: 100000001,
-      whitelistGroups: [200000003],
+      selfId: 100000001,
+      ownerId: 100000004,
+      whitelistGroups: [200000002],
       tracks: { judge: 'hy4-flash-free', draft: 'hy4-flash-free', deep: 'gpt-6.2-sol', review: 'deepseek-v4-pro' },
     }
     const merged = applyQqBotConfigPatch(prev, {
       quietAll: true,
       groupProbability: 2.5,
-      whitelistGroups: [200000003, 200000002],
+      whitelistGroups: [200000002, 200000008],
       token: '',
       tracks: { judge: 'deepseek-chat', draft: 'hy4-flash-free', review: '' },
     })
@@ -92,7 +92,7 @@ describe('settings hub provider & QQ config helpers', () => {
     expect(merged.token).toBe('existing-secret-token')
     expect(merged.quietAll).toBe(true)
     expect(merged.groupProbability).toBe(1)
-    expect(merged.whitelistGroups).toEqual([200000003, 200000002])
+    expect(merged.whitelistGroups).toEqual([200000002, 200000008])
     expect(merged.tracks.judge).toBe('deepseek-chat')
     // Track keys the UI never sends must survive the merge untouched.
     expect(merged.tracks.deep).toBe('gpt-6.2-sol')

@@ -310,11 +310,11 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
     const dir = makeTempDir('airi-hl-qq-')
     mkdirSync(join(dir, 'qq'), { recursive: true })
     writeFileSync(join(dir, 'qq', 'group-names.json'), JSON.stringify({
-      200000002: { name: '大肥鱼测试群' },
+      200000008: { name: '大肥鱼测试群' },
     }), 'utf8')
     writeFileSync(join(dir, 'qq', 'history.jsonl'), `${JSON.stringify({
       ts: Date.now() - 1000,
-      convo: 'private:100000001',
+      convo: 'private:100000004',
       nick: '大肥鱼小姐',
       text: '【工单汇报】内部巡检不应显示在QQ预览',
       kind: 'work',
@@ -352,8 +352,8 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
       LLM_API_KEY: 'test-key',
       AIRI_ONEBOT_HTTP_URL: `http://127.0.0.1:${qqPort}`,
       AIRI_ONEBOT_TOKEN: 'qq-secret-tok',
-      AIRI_QQ_SELF_ID: '100000002',
-      AIRI_QQ_OWNER_ID: '100000001',
+      AIRI_QQ_SELF_ID: '100000001',
+      AIRI_QQ_OWNER_ID: '100000004',
     })
     const started = await srv.start()
     cleanups.push(() => srv.stop())
@@ -362,7 +362,7 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
     await fetch(`${base}/api/config`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ whitelistGroups: [200000002] }),
+      body: JSON.stringify({ whitelistGroups: [200000008] }),
     })
 
     await fetch(`${base}/onebot/event`, {
@@ -371,9 +371,9 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
       body: JSON.stringify({
         post_type: 'message',
         message_type: 'group',
-        group_id: 200000002,
+        group_id: 200000008,
         user_id: 123456,
-        self_id: 100000002,
+        self_id: 100000001,
         message_id: 501,
         sender: { nickname: '群友A' },
         raw_message: '在吗大肥鱼',
@@ -384,16 +384,16 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
     await new Promise(r => setTimeout(r, 200))
 
     const sessions = await fetch(`${base}/qq/sessions`).then(r => r.json())
-    expect(sessions.selfId).toBe(100000002)
-    expect(sessions.ownerId).toBe(100000001)
+    expect(sessions.selfId).toBe(100000001)
+    expect(sessions.ownerId).toBe(100000004)
     expect(sessions.httpUrl).toBe(`http://127.0.0.1:${qqPort}`)
-    const groupSession = sessions.sessions.find(s => s.convo === 'group:200000002')
+    const groupSession = sessions.sessions.find(s => s.convo === 'group:200000008')
     expect(groupSession?.title).toBe('大肥鱼测试群')
-    expect(groupSession?.avatar).toContain('200000002')
-    const ownerSession = sessions.sessions.find(s => s.convo === 'private:100000001')
+    expect(groupSession?.avatar).toContain('200000008')
+    const ownerSession = sessions.sessions.find(s => s.convo === 'private:100000004')
     expect(ownerSession?.count).toBe(0)
 
-    const msgs = await fetch(`${base}/qq/messages?convo=group:200000002`).then(r => r.json())
+    const msgs = await fetch(`${base}/qq/messages?convo=group:200000008`).then(r => r.json())
     expect(msgs.messages.some(m => m.text === '在吗大肥鱼')).toBe(true)
 
     const quietRes = await fetch(`${base}/qq/quiet`, {
@@ -410,7 +410,7 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
         jsonrpc: '2.0',
         id: 10,
         method: 'tools/call',
-        params: { name: 'qq_send', arguments: { convo: 'private:100000001', text: '晚上好主人' } },
+        params: { name: 'qq_send', arguments: { convo: 'private:100000004', text: '晚上好主人' } },
       }),
     }).then(r => r.json())
     const parsedMcp = JSON.parse(mcpSend.result.content[0].text)
@@ -598,8 +598,12 @@ describe('headless-server core, PTY fallback & self-bootstrap', () => {
       body: JSON.stringify({ sessionID: resetRes.sessionID, text: 'hello after reset' }),
     })
     expect(chatOk.status).toBe(200)
-    await new Promise(r => setTimeout(r, 150))
-    const st = await fetch(`${base}/state?sessionID=${encodeURIComponent(resetRes.sessionID)}`).then(r => r.json())
+    let st
+    for (let i = 0; i < 60; i++) {
+      st = await fetch(`${base}/state?sessionID=${encodeURIComponent(resetRes.sessionID)}`).then(r => r.json())
+      if (st.messages.length >= 2) break
+      await new Promise(r => setTimeout(r, 50))
+    }
     expect(st.messages.length).toBeGreaterThanOrEqual(2)
 
     // P1-4: /state with fake id must NOT register it into liteSessions; /session with fake id must 400 and keep currentSession intact

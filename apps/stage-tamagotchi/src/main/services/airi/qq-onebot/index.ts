@@ -199,12 +199,12 @@ const DEFAULT_TRACKS: TrackConfig = {
 
 const DEFAULT_CONFIG: QqOnebotConfig = {
   enable: true,
-  selfId: 100000002,
-  ownerId: 100000001,
+  selfId: 100000001,
+  ownerId: 100000004,
   wsUrl: 'ws://127.0.0.1:3001',
   httpUrl: 'http://127.0.0.1:3000',
-  token: 'YOUR_ONEBOT_TOKEN',
-  whitelistGroups: [200000002, 200000004, 200000003, 200000005],
+  token: '933lORpBsgkapzBy5LYMCBH4vRxPN04anoin-fJnIfs',
+  whitelistGroups: [200000008, 200000007, 200000002, 200000005],
   names: ['大肥鱼', '肥鱼', 'AIRI', 'airi'],
   keywords: [],
   groupProbability: 0,
@@ -2574,7 +2574,7 @@ async function runImageSelfTest(cfg: QqOnebotConfig) {
   catch (error) { logExchange({ event: 'image-selftest-failed', error: String(error).slice(0, 150) }) }
 }
 
-// Ops hook: write "private:100000001|猫揣手手" (convo key | optional hint) into
+// Ops hook: write "private:100000004|猫揣手手" (convo key | optional hint) into
 // SELFTEST_STICKER_FILE and the watchdog sends exactly one sticker through the same
 // code path the tool uses, so the sticker library can be verified without waiting
 // for her to choose one in a live conversation.
@@ -3410,7 +3410,7 @@ async function handleCommand(convo: Convo, cfg: QqOnebotConfig, text: string, re
     case 'status': {
       const up = Math.round((Date.now() - startedAt) / 60000)
       const st = await refreshStickers(cfg).catch(() => [])
-      await reply('在线，已运行 ' + up + ' 分钟。\n模型：' + (cfg.model || '默认') + '；思考：' + (cfg.thinking ? '开' : '关') + '\n表情库：' + st.length + ' 张（' + st.filter(x => x.desc).length + ' 张认识）\n已记录历史：' + readHistory(Date.now() - 7 * 86400000).length + ' /7天\n当前会话未读：' + convo.unread.length + ' 条；本会话 ' + (mutedConvos.has(convo.key) ? '已静音' : '正常说话'))
+      await reply('在线，已运行 ' + up + ' 分钟。\n模型：' + (cfg.model || '默认') + '；思考：' + (cfg.thinking ? '开' : '关') + '\n表情库：' + st.length + ' 张（' + st.filter(x => x.desc).length + ' 张认识）\n已记录历史：' + readHistory(Date.now() - 7 * 200000006).length + ' /7天\n当前会话未读：' + convo.unread.length + ' 条；本会话 ' + (mutedConvos.has(convo.key) ? '已静音' : '正常说话'))
       return true
     }
     case 'summary': {
@@ -3461,10 +3461,10 @@ async function handleCommand(convo: Convo, cfg: QqOnebotConfig, text: string, re
   }
 }
 
-/** Ops hook: write "private:100000001|/help" (or a JSON spec) into
+/** Ops hook: write "private:100000004|/help" (or a JSON spec) into
  * SELFTEST_COMMAND to run a synthetic owner message through the exact onMessage
  * path. JSON form lets replying to a message and dry-run the whole reply chain:
- * {"target":"private:100000001","text":"你看这句","replyTo":-1001043709,"dryRun":true}
+ * {"target":"private:100000004","text":"你看这句","replyTo":-1001043709,"dryRun":true}
  * — used to verify quote resolution + 「承认自己说过的话」 end to end without
  * touching the owner's phone (nothing is sent to OneBot in dryRun mode). */
 const SELFTEST_COMMAND = 'C:\\tmp\\airi-qq-onebot\\selftest-command.txt'
@@ -3966,7 +3966,7 @@ function parseReminderAt(raw: string): number {
   if (relative) {
     const amount = Number(relative[1])
     const unit = relative[2].toLowerCase()
-    const unitMs = unit === 's' ? 1000 : unit === 'm' ? 60000 : unit === 'h' ? 3600000 : 86400000
+    const unitMs = unit === 's' ? 1000 : unit === 'm' ? 60000 : unit === 'h' ? 3600000 : 200000006
     return Date.now() + amount * unitMs
   }
   const clock = /^(\d{1,2}):(\d{2})$/.exec(text)

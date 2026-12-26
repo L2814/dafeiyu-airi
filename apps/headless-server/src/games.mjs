@@ -34,9 +34,21 @@ async function parseBody(req, maxBytes = 2 * 1024 * 1024) {
  * Provides live game-pack, milestone DAG, and game-orch endpoints for headless-server
  * so integrated AIRI sessions and game MCP helpers work identically to oc-brain.
  */
-function createHeadlessFleet(paths, env = process.env) {
+function createHeadlessFleet(paths, env = process.env, opts = {}) {
   const resourcesDir = paths.gameOrchLib ? dirname(dirname(paths.gameOrchLib)) : ''
-  const remoteBrainUrl = String(env.OC_BRAIN_FALLBACK_URL || 'http://127.0.0.1:18810').replace(/\/+$/, '')
+  const remoteBrainUrl = String(env.OC_BRAIN_FALLBACK_URL || '').trim().replace(/\/+$/, '')
+  const selfPort = Number(opts.listenPort || env.HEADLESS_PORT || env.PORT || 18810)
+  const isSelfRemote = (() => {
+    if (!remoteBrainUrl) return true
+    try {
+      const u = new URL(remoteBrainUrl)
+      const isLoopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]'
+      const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80))
+      return isLoopback && port === selfPort
+    } catch {
+      return true
+    }
+  })()
   const specs = {
     stardew: {
       name: '星露谷物语',
@@ -85,6 +97,11 @@ function createHeadlessFleet(paths, env = process.env) {
   }
 
   async function refreshRemoteFleet() {
+    if (isSelfRemote) {
+      remoteReachable = false
+      lastRemoteRefreshAt = Date.now()
+      return
+    }
     if (refreshing) return await refreshing
     refreshing = (async () => {
       try {
@@ -211,7 +228,7 @@ function createHeadlessFleet(paths, env = process.env) {
 
 export function createHeadlessGamesController(env = process.env, opts = {}) {
   const paths = resolveGameResourcesDir(env)
-  const fleet = createHeadlessFleet(paths, env)
+  const fleet = createHeadlessFleet(paths, env, opts)
   let packPromise = null
   let orchPromise = null
   let cachedOrchStatus = null

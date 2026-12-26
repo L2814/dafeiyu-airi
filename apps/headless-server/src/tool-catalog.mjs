@@ -173,7 +173,7 @@ export function renderToolsCatalogMarkdown(catalog) {
   const lines = [
     '# AIRI 运行时工具目录（自动生成，按需查阅）',
     '',
-    `> 共收录 **${catalog.total}** 个工具。调用工具前先用 \`tool_index({ query: "关键词" })\` 或查阅本文件核对工具名与参数，不要凭记忆猜测。`,
+    `> 共收录 **${catalog.total}** 个工具。找工具先用 \`tool_index({ query: "关键词" })\` 检索；确需查阅本文件时只读相关片段，勿整读全文。工具名与参数以检索结果为准，不要凭记忆猜测。`,
     '',
     '## 工具分组总览',
   ]
