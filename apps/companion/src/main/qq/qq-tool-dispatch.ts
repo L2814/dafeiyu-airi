@@ -81,9 +81,8 @@ export interface QqToolDeps {
   track3Audit: (creds: any, cfg: any, convo: any, text: string, where: string, batchText: string, tier?: any, longform?: boolean) => Promise<any>
   validReplyMessageId: (convo: any, rawId: any) => string | number | null
   verifyOutgoingClaims: (text: string, convo: any, cfg: any) => Promise<{ text: string, blocked: boolean }>
-  sendText: (convo: any, cfg: any, textOrBubbles: string | string[], quoteId?: string, atId?: string, opts?: { longform?: boolean, stickerContext?: string }) => Promise<any[]>
-  sendVoice: (convo: any, cfg: any, spoken: string, opts?: { mode?: 'casual' | 'recite', sourceMessageId?: string | number }) => Promise<any>
-  resolveSameConvoMessageText?: (convo: any, rawId: unknown) => string | null
+  sendText: (convo: any, cfg: any, textOrBubbles: string | string[], quoteId?: string, atId?: string, opts?: { longform?: boolean, onStickerSent?: () => void }) => Promise<any[]>
+  sendVoice: (convo: any, cfg: any, spoken: string) => Promise<any>
   obApi: (cfg: any, action: string, params?: Record<string, unknown>) => Promise<any>
   renderOnebotSegmentText: (segs: any[] | undefined, raw: string) => string
   sanitizeNickname: (raw: unknown) => string
@@ -106,7 +105,6 @@ export interface QqToolDeps {
   readPending: () => Array<{ kind: string, text: string }>
   readSharedTasks: () => any[]
   formatSharedTask: (t: any) => string
-  listHeadlessTasks?: () => Promise<{ ok: boolean, tasks: any[] }>
   allowGroup: (cfg: any, groupId: unknown) => Promise<Record<string, unknown>>
   manageAiBlacklist: (cfg: any, args: { action?: unknown, userId?: unknown }) => Promise<Record<string, unknown>>
   convos: Map<string, any>
@@ -201,7 +199,7 @@ async function handleSendMessage(args: Record<string, any>, ctx: QqToolExecConte
         : parseQqOutboundBubbles(audit.text, undefined, maxBubbles))
   if (joinedClean && (!auditedBubbles.length || (audit && !audit.pass && !String(audit.text ?? '').trim()))) {
     deps.logExchange({ event: 'skip', stage: String(audit?.reason ?? '').includes('humanlike') ? 'humanlike' : 'track3', convo: convo.key, where: 'qq_send_message', reason: audit?.reason ?? 'blocked', preview: joinedClean.slice(0, 160) })
-    return { ok: false, error: `这句犯了AI模板味或复读（${audit?.reason || '八股/复读/学舌'}）：把“不是…而是…”“听着…实际…”或破折号解释全删掉，用元气可爱的活人第一反应短口语重发（或者传 messages 分多条短气泡）；实在没话接就 qq_stay_silent。` }
+    return { ok: false, error: `这句犯了AI模板味或复读（${audit?.reason || '八股/复读/学舌'}）：把“不是…而是…”“听着…实际…”或破折号解释全删掉，抓住一个具体细节，用自己的口吻简短重发（或者传 messages 分多条短气泡）；实在没话接就 qq_stay_silent。` }
   }
 
   const requestedQuote = args.replyToMessageId === undefined || args.replyToMessageId === null ? '' : String(args.replyToMessageId)
@@ -219,7 +217,7 @@ async function handleSendMessage(args: Record<string, any>, ctx: QqToolExecConte
   const sendPayload = [...safeBubbles, ...inlineStickerMarkers]
   let ids: number[]
   try {
-    ids = await deps.sendText(convo, cfg, sendPayload, quoteId == null ? undefined : String(quoteId), atId, { longform: isLongform, stickerContext: batchText })
+    ids = await deps.sendText(convo, cfg, sendPayload, quoteId == null ? undefined : String(quoteId), atId, { longform: isLongform, onStickerSent: () => { state.sentSticker = true } })
   }
   catch (error) {
     if (!(error instanceof QqPartialSendError)) throw error
@@ -233,28 +231,17 @@ async function handleSendMessage(args: Record<string, any>, ctx: QqToolExecConte
   const replyExpression = ids.length > 0 && ((inlineStickerMarkers.length > 0 && safeBubbles.length === 0) || (safeBubbles.length > 0 && safeBubbles.every(b => splitInlineFaceSegments(b).every(piece => piece.type === 'face' || !piece.text.trim()))))
   state.sentAny = state.sentAny || ids.length > 0
   if (safeBubbles.length > 0 && ids.length > 0) state.sentText = true
-  if (inlineStickerMarkers.length > 0 && ids.length > safeBubbles.length) state.sentSticker = true
   state.lastSent = (quoteId ? '（引用回复）' : '') + (atId ? `（@${atId}）` : '') + safeBubbles.join(' ')
   return { ok: ids.length > 0, reply_expression: replyExpression, message_ids: ids, bubbles_sent: ids.length, quoted: Boolean(quoteId), at: atId || null, self_checked: Boolean(audit), fact_checked: anyFactBlocked || undefined }
 }
 
 async function handleSendVoice(args: Record<string, any>, ctx: QqToolExecContext, deps: QqToolDeps): Promise<Record<string, unknown>> {
   const { convo, cfg, batchText, creds, engineer, state } = ctx
-  const mode: 'casual' | 'recite' = args.mode === 'recite' || args.sourceMessageId !== undefined ? 'recite' : 'casual'
-  let rawVoiceInput = String(args.text ?? '').trim()
-  if (args.sourceMessageId !== undefined && args.sourceMessageId !== null && String(args.sourceMessageId).trim() !== '') {
-    const resolved = deps.resolveSameConvoMessageText?.(convo, args.sourceMessageId)
-    if (!resolved) {
-      deps.logExchange({ event: 'skip', stage: 'perm', convo: convo.key, where: 'qq_send_voice', reason: 'source-message-not-in-convo' })
-      return { ok: false, error: '找不到当前会话里对应的 sourceMessageId（拒绝跨会话读取）。' }
-    }
-    rawVoiceInput = resolved
-  }
-  const strippedVoice = deps.stripToolText(rawVoiceInput)
+  const strippedVoice = deps.stripToolText(String(args.text ?? '').trim())
   const cleanVoiceText = deps.sanitizeOutgoing(strippedVoice.text)
   if (!cleanVoiceText) return { ok: false, error: 'empty or stripped voice text' }
 
-  const audit = engineer ? null : await deps.track3Audit(creds, cfg, convo, cleanVoiceText, 'qq_send_voice', batchText, mode === 'recite' ? 'deep' : 'surface', mode === 'recite')
+  const audit = engineer ? null : await deps.track3Audit(creds, cfg, convo, cleanVoiceText, 'qq_send_voice', batchText)
   let spoken = deps.sanitizeOutgoing(!audit || audit.pass ? cleanVoiceText : audit.text)
   if (!spoken) {
     deps.logExchange({ event: 'skip', stage: String(audit?.reason ?? '').includes('humanlike') ? 'humanlike' : 'track3', convo: convo.key, where: 'qq_send_voice', reason: audit?.reason ?? 'blocked' })
@@ -263,11 +250,11 @@ async function handleSendVoice(args: Record<string, any>, ctx: QqToolExecContext
   const fact = await deps.verifyOutgoingClaims(spoken, convo, cfg)
   spoken = fact.text
   try {
-    const mid = await deps.sendVoice(convo, cfg, spoken, { mode, sourceMessageId: args.sourceMessageId })
+    const mid = await deps.sendVoice(convo, cfg, spoken)
     if (mid == null) throw new Error('voice send returned no message_id')
     state.sentAny = true
     state.lastSent = `[语音] ${spoken}`
-    return { ok: true, mode, message_id: mid, used_source_ref: Boolean(args.sourceMessageId), self_checked: Boolean(audit), fact_checked: fact.blocked || undefined }
+    return { ok: true, message_id: mid, self_checked: Boolean(audit), fact_checked: fact.blocked || undefined }
   }
   catch (error) {
     state.explicitVoiceFailed = true
@@ -377,17 +364,10 @@ function buildHandlers(): Record<string, QqToolHandler> {
       const rows = deps.getRecentHistory(targetConvo, lim, days, offset)
       return { ok: rows.length > 0, count: rows.length, convo: targetConvo, text: deps.formatHistory(rows) || '（这一段没有聊天记录）' }
     },
-    qq_remember: async (args, { convo, cfg, turnRole }, deps) => {
+    qq_remember: async (args, { convo }, deps) => {
       const fact = String(args.fact ?? '').trim()
       const detail = String(args.detail ?? '').trim()
-      if (!fact) return { ok: false, error: 'fact 不能为空' }
-      // FIX-01-H: Reject forged reserved identity/provenance fields in model args; derive origin strictly from trusted runtime context.
-      const isOwnerPriv = typeof deps.isOwnerPrivate === 'function' ? deps.isOwnerPrivate(convo, cfg) : false
-      if (!isOwnerPriv && turnRole !== 'owner') {
-        return { ok: false, error: '非主人会话禁止持久化写入长期记忆。' }
-      }
-      const trustedSourceConvo = convo.key
-      return deps.saveQqMemory(fact, detail || fact, trustedSourceConvo)
+      return fact ? deps.saveQqMemory(fact, detail || fact, convo.key) : { ok: false, error: 'fact 不能为空' }
     },
     qq_recall_memory: async (args, { convo, cfg }, deps) => {
       const q = String(args.query ?? '').trim()
@@ -426,19 +406,7 @@ function buildHandlers(): Record<string, QqToolHandler> {
       const active = tasks.filter(t => t.status === 'running' || t.status === 'blocked' || t.status === 'pending')
       const recentDone = tasks.filter(t => t.status === 'done').slice(-3)
       const lines = [...active.map(deps.formatSharedTask), ...recentDone.map(t => `- [已完成] ${t.title}`)]
-      let a1Count = 0
-      if (deps.listHeadlessTasks) {
-        const a1 = await deps.listHeadlessTasks().catch(() => ({ ok: false, tasks: [] }))
-        const a1Rows = a1.ok ? a1.tasks.slice(-5) : []
-        a1Count = a1Rows.filter((t: any) => t.state === 'running' || t.state === 'waiting' || t.state === 'pending').length
-        for (const t of a1Rows) {
-          const done = t.progress?.completed ?? 0
-          const total = t.progress?.total ?? 0
-          const tag = t.recoveredFromCrash ? '（恢复待确认）' : ''
-          lines.push(`- [A1:${t.state}] ${String(t.goal || t.id).slice(0, 80)} (${done}/${total})${tag}`)
-        }
-      }
-      return lines.length ? { ok: true, count: active.length + a1Count, text: lines.join('\n') } : { ok: true, count: 0, text: '（桌面那边现在没有在跑的任务）' }
+      return lines.length ? { ok: true, count: active.length, text: lines.join('\n') } : { ok: true, count: 0, text: '（桌面那边现在没有在跑的任务）' }
     },
     qq_list_groups: async (_args, { cfg }, deps) => {
       try {

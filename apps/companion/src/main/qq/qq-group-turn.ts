@@ -12,6 +12,7 @@ export interface GroupTurn {
   mode: 'direct' | 'question' | 'banter' | 'chat' | 'proactive'
   target: GroupLine
   started: number
+  sensitiveContext?: boolean
   skip?: string
 }
 

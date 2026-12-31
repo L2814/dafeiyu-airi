@@ -130,10 +130,12 @@ export function addMemoryItemSafe(cfg, description, body = '', importance = 5, s
   delete rawMeta.sourceEventId
   delete rawMeta.provenanceStatus
   delete rawMeta.runtimeTrusted
+  delete rawMeta.outboundAllowed
   const hasTrusted = Boolean(trustedContext && typeof trustedContext === 'object')
+  const declaredScope = typeof rawMeta.scope === 'string' && rawMeta.scope.trim() ? rawMeta.scope.trim() : null
   const effectiveScope = hasTrusted && typeof trustedContext.scope === 'string' && trustedContext.scope.trim()
     ? trustedContext.scope.trim()
-    : (rawMeta.scope || 'owner')
+    : (declaredScope || 'public')
   const provenance = buildMemoryProvenance(
     { scope: effectiveScope },
     hasTrusted
@@ -151,10 +153,11 @@ export function addMemoryItemSafe(cfg, description, body = '', importance = 5, s
   if (!provenance.sourceRuntime && typeof source === 'string' && source.trim()) {
     provenance.sourceRuntime = source.trim()
   }
-  // Refuse non-owner persistent write missing trusted runtime context (FIX-01-H).
+  // Refuse unattributed / non-owner persistent writes missing trusted runtime context (FIX-01-H + W3-4 attribution guard).
   if (!hasTrusted && effectiveScope !== 'owner') {
     return { ok: false, error: 'untrusted_context_denied_for_non_owner_scope' }
   }
+  const outboundAllowed = hasTrusted && provenance.provenanceStatus === 'verified'
   const item = createMemoryRecord({
     ...rawMeta,
     description,
@@ -164,7 +167,10 @@ export function addMemoryItemSafe(cfg, description, body = '', importance = 5, s
     layer: rawMeta.layer || 'semantic',
     scope: effectiveScope,
   })
-  Object.assign(item, provenance)
+  Object.assign(item, provenance, { outboundAllowed })
+  if (!hasTrusted) {
+    item.validationStatus = 'unverified'
+  }
   const conflicts = detectMemoryConflicts(list, item)
   if (conflicts.length > 0) {
     item.conflictsWith = [...new Set([...item.conflictsWith, ...conflicts])]
@@ -177,6 +183,18 @@ export function addMemoryItemSafe(cfg, description, body = '', importance = 5, s
   catch (err) {
     return { ok: false, error: `write_failed:${err instanceof Error ? err.message : String(err)}` }
   }
+}
+
+/**
+ * Only verified, non-disputed, non-deprecated memories with `outboundAllowed !== false`
+ * may be promoted into proactive outbound messages (prevents rumor/misattribution leaks).
+ */
+export function isMemoryEligibleForOutbound(item) {
+  if (!item || typeof item !== 'object') return false
+  if (item.outboundAllowed === false) return false
+  if (item.provenanceStatus !== 'verified') return false
+  if (item.validationStatus === 'disputed' || item.validationStatus === 'deprecated') return false
+  return Boolean(item.sourceConvo && item.sourceActor)
 }
 
 export function addMemoryItem(cfg, description, body = '', importance = 5, source = 'headless', meta = {}, trustedContext = null) {

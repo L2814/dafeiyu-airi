@@ -1,3 +1,4 @@
+import { checkToolOutcome, readBusReceipt, verifyFileBytes } from './agent-core/outcome.mjs'
 import { execFile } from 'node:child_process'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -801,12 +802,19 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
     if (name === 'comm_send') {
       const saved = appendTeamMessage(cfg, args)
       if (cfg.externalCommUrl) {
-        await fetch(cfg.externalCommUrl, {
+        const forwarded = await fetch(cfg.externalCommUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
           body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name: 'comm_send', arguments: args } }),
           signal: AbortSignal.timeout(4000),
-        }).catch(() => {})
+        }).catch(() => null)
+        try {
+          if (!forwarded?.ok) throw new Error('No bus response')
+          readBusReceipt(await forwarded.text())
+        }
+        catch {
+          return { ...saved, ok: false, localSaved: true, error: 'Saved locally. External delivery unconfirmed. Do not resend automatically.' }
+        }
       }
       return saved
     }
@@ -835,13 +843,15 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
 
     if (name === 'fs_read') {
       const p = safeResolveWorkspacePath(cfg, args.path)
-      return { path: p, content: readFileSync(p, 'utf8').slice(0, 64_000) }
+      const text = readFileSync(p, 'utf8')
+      return { path: p, content: text.slice(0, 64_000), truncated: text.length > 64_000, totalChars: text.length }
     }
     if (name === 'fs_write') {
       const p = safeResolveWorkspacePath(cfg, args.path)
       mkdirSync(dirname(p), { recursive: true })
-      writeFileSync(p, String(args.content ?? ''), 'utf8')
-      return { ok: true, path: p }
+      const bytes = Buffer.from(String(args.content ?? ''), 'utf8')
+      writeFileSync(p, bytes)
+      return { path: p, ...verifyFileBytes(bytes, readFileSync(p)) }
     }
     if (name === 'shell_exec') {
       const cmd = String(args.command || '').trim()
@@ -898,7 +908,7 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
     }
     if (name === 'conductor_list') {
       const c = getConductor?.()
-      if (!c) return { workers: [] }
+      if (!c) throw new Error('Conductor manager unavailable')
       return { workers: c.listWorkers(args.status || '') }
     }
     if (name === 'conductor_read') {
@@ -931,6 +941,7 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
         body: JSON.stringify({ name, arguments: args }),
         signal: AbortSignal.timeout(30_000),
       })
+      if (!res.ok) throw new Error('Remote tool HTTP ' + res.status)
       return await res.json()
     }
 
@@ -961,7 +972,7 @@ export function createBuiltinMcpHandler(cfg, { nodeRegistry, getEngineInfo, getQ
       const toolName = rpc.params?.name
       const toolArgs = rpc.params?.arguments || {}
       try {
-        const result = await callTool(toolName, toolArgs)
+        const result = checkToolOutcome(toolName, await callTool(toolName, toolArgs))
         return {
           jsonrpc: '2.0',
           id,

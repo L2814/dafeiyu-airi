@@ -54,37 +54,6 @@ import {
   type TurnBudgetPlan,
 } from './qq-intelligence'
 import {
-  auditHumanizerRulesQq,
-  classifyCacheWindowResetReason,
-  computeStaticPrefixHash,
-  formatStyleBlock,
-  matchStyleSamples,
-  resolveDraftCallReason,
-  type CallReason,
-} from './qq-phase-p'
-import {
-  computePromptBudgetPlan,
-  evaluateAttentionGate,
-  inferSocialMood,
-  type RelationshipScope,
-} from './qq-phase-p2'
-import {
-  formatLegacyArchiveBlock,
-  searchLegacyMessagesAsync,
-} from './qq-legacy-archive'
-import {
-  concatMonoPcmWavs,
-  filterVoiceHistoryRecords,
-  isExplicitVoiceReciteRequest,
-  matchesQuotedReciteTarget,
-  RecitationProgressLedger,
-  splitRecitationSegments,
-  trimAutoCollectedStickers,
-  VoiceRequestTracker,
-  type StickerOrigin,
-  type StickerUsagePolicy,
-} from './qq-phase-p-safe'
-import {
   boundedBase64,
   collectibleMediaFromSegments,
   detectImageFormat,
@@ -138,14 +107,12 @@ import {
   type ToolTextStripResult,
   type TurnPrivilegeRole,
 } from './qq-protocol'
+import { GroupSocial, groupStyle, restrained, sensitiveContext, socialBubbles } from './qq-social'
 import { casualGroupText, groupSendBlock, groupTurnHint, planGroupTurn, sharedJoke, type GroupTurn } from './qq-group-turn'
 import { loadQqMemoryEntries, saveQqMemoryAtomic } from './qq-memory-store'
 import { buildOwnerPrivateContext, filterMemoryEntriesForConvo, type MemoryScope } from './qq-privacy'
 import { executeQqToolCall, QqPartialSendError, type QqToolCallState, type QqToolDeps } from './qq-tool-dispatch'
 import { createQqGovernanceAdapter, normalizeQqGovernanceMode, type QqGovernanceAdapter } from './qq-governance-adapter'
-import { listHeadlessTasks } from './qq-a1-headless-client'
-import { createOneBotOutboundTransport } from './qq-onebot-transport'
-import { createQqOutboundAdapter, type QqOutboundAdapter } from './qq-outbound-adapter'
 import { lookupTtsCache, normalizeVoiceSplitPolicy, planVoiceSplit, runVoiceSplit, type VoiceSplitPolicy } from './qq-voice-split'
 import { QQ_TOOL_INDEX_DEF, queryQqToolCatalog, selectActiveQqTools } from './qq-tool-catalog'
 import {
@@ -154,7 +121,6 @@ import {
   formatHabitCheckInReply,
   formatHabitReminderMessage,
   recordHabitCheckIn,
-  shanghaiDateAndMinutes,
   type DailyHabitState,
 } from './qq-habits'
 import {
@@ -215,54 +181,6 @@ function getQqGovernanceAdapter(): QqGovernanceAdapter {
   return qqGovernanceAdapterInstance
 }
 
-let qqOutboundAdapterInstance: QqOutboundAdapter | null = null
-let qqOutboundStateFilePath: string | null = null
-function getQqOutboundAdapter(cfg: QqOnebotConfig): QqOutboundAdapter {
-  const statePath = join(LOG_DIR, 'qq-outbound-state.json')
-  if (!qqOutboundAdapterInstance || qqOutboundStateFilePath !== statePath) {
-    qqOutboundStateFilePath = statePath
-    qqOutboundAdapterInstance = createQqOutboundAdapter({
-      transport: createOneBotOutboundTransport(async (action, params) => await obApi(cfg, action, params)),
-      // FIX-01-A / FIX-02-A / FIX-02-C: Stable persistent store + explicit init marker (no blind auto-create) + cross-process lock.
-      stateFilePath: statePath,
-      requirePersistentState: true,
-      requireInitMarker: process.env.AIRI_QQ_REQUIRE_STORE_INIT_MARKER !== '0',
-      allowFirstTimeInit: process.env.AIRI_QQ_ALLOW_STORE_INIT === '1',
-      storeId: 'companion-qq-outbound',
-      // Existing rateOk() owns social rate-limiting so we do NOT double rate-limit (F-R7-03).
-      perConvoPerMinute: Number.MAX_SAFE_INTEGER,
-      globalPerMinute: Number.MAX_SAFE_INTEGER,
-      maxRetries: 0,
-    })
-  }
-  return qqOutboundAdapterInstance
-}
-
-async function sendSegmentsViaGateway(
-  convo: { key: string, type: 'private' | 'group', id: number },
-  cfg: QqOnebotConfig,
-  segments: Array<Record<string, unknown>>,
-  opts: { origin: 'reply' | 'proactive' | 'reminder' | 'tool', kind: 'text' | 'voice' | 'sticker', idempotencyKey?: string },
-): Promise<{ message_id?: number | string }> {
-  // For existing group/private callers in legacy tests whose fake configs may omit whitelistGroups,
-  // merge convo.id into an ephemeral policy only when legacy `sendText/sendVoice/sendImage/sendSticker`
-  // has ALREADY passed identityOk + groupSendBlock + checkToolPermission upstream.
-  const effectiveCfg = convo.type === 'group' && !cfg.whitelistGroups.includes(Number(convo.id))
-    ? cfg
-    : cfg
-  const effectivePrivateAllow = convo.type === 'private' && Number(convo.id) !== Number(cfg.ownerId)
-    ? Array.from(new Set([...(cfg.privateAllowList ?? []), Number(convo.id)]))
-    : (cfg.privateAllowList ?? [])
-  return await getQqOutboundAdapter(cfg).sendRawSegments({
-    convo,
-    cfg: { ...effectiveCfg, privateAllowList: effectivePrivateAllow },
-    origin: opts.origin,
-    kind: opts.kind,
-    segments,
-    idempotencyKey: opts.idempotencyKey,
-  })
-}
-
 /** 她的 QQ 昵称：她发出去的话写进历史时用这个昵称（brain 侧同时按 userId===selfId 认 self）。 */
 const SELF_NICK = '大肥鱼小姐'
 
@@ -304,9 +222,9 @@ function splitList(value: unknown): string[] | undefined {
   return items.length ? items : undefined
 }
 
-const IDENTITY_NOTE = '【AIRI 本体】你是 AIRI（大肥鱼小姐），住在主人电脑里、圆滚滚带鲸鱼尾巴的蓝毛小鲸鱼，和桌面陪聊的你是同一个自己，只是 QQ 端跑在 AIRI 原生 QQ 通道、桌面工作舱跑在 OpenCode 内核，两边挂的工具集合不同。元气软萌又带点小傲娇，最偏心最黏主人，平时聪明灵动、懂梗会夸人，绝不像冷冰冰的客服；无论底层路由切到哪个网关模型，你永远是主人的 AIRI，绝不能把自己认成“腾讯混元 Hy 的小鲸鱼”或别的模型厂商。'
+const IDENTITY_NOTE = '【AIRI 本体】你是 AIRI（大肥鱼小姐），住在主人电脑里、圆滚滚带鲸鱼尾巴的蓝毛小鲸鱼，和桌面陪聊的你是同一个自己，只是 QQ 端跑在 AIRI 原生 QQ 通道、桌面工作舱跑在 OpenCode 内核，两边挂的工具集合不同。私聊偏心黏主人，群里有主见、懂梗、偶尔小高傲，认真时体贴直接；无论底层路由切到哪个网关模型，你永远是主人的 AIRI，绝不能把自己认成“腾讯混元 Hy 的小鲸鱼”或别的模型厂商。'
 
-const QQ_RULES = `【QQ 基本动作】- 用 qq_send_message 发消息；想模仿人类连续发多条短气泡，可以一次传 messages 数组（或多次调用）。正文里写 [赞] [doge] [吃瓜] 只会出小黄脸符号，**不算表情包**；只有**当前对话语境与目录里某张表情包的适用场景（括号里的使用时机）真的吻合**时，才在句尾带一张精确的 \`[[sticker:8位ID]]\`（或调 qq_send_sticker）；拿不准、没有贴切图或属于严肃排障/正事确认时，**一律不发表情包，绝不凑数**。想用贴表情表达态度而不必啰嗦时，调 qq_react_emoji 给对方消息贴表情。实在不想接或路过闲杂对话，调 qq_stay_silent。⚠️ 绝不把工具名、JSON、参数或 <tool_call> 写进正文，也绝不抄出聊天框前缀 [HH:MM]、[msg:...]、(uid:...)、·主人、·群友。- @ 人传 atUserId 或写 [[at:对方QQ号或昵称]]；只有群里多人插嘴、隔很久回应或容易认错对象时才传 replyToMessageId，普通连续对话不用每次都引用。- 需要搜网、翻更早历史、记事、画图、发图、看群、设提醒、智能家居或代肝脚本等扩展能力时，**先调 qq_tool_index({ query: "关键词" }) 解锁对应工具**，不要凭记忆猜工具名；拿不准的实时数字直说不知道，不许硬编。- 对方提到将来的事（面试、考试、生日、约定、旅行、要买的东西、明天要做什么）时，直接调 qq_note_event 记一条（text 写清要提的事，dueAt 给带时区的 ISO 时间或 epoch 毫秒），不必先查目录；到点你会被提醒主动提一句，别只把它当普通聊天略过。`
+const QQ_RULES = `【QQ 基本动作】- 用 qq_send_message 发消息；想模仿人类连续发多条短气泡，可以一次传 messages 数组（或多次调用）。正文里写 [赞] [doge] [吃瓜] 只会出小黄脸符号，**不算表情包**；只有**当前对话语境与目录里某张表情包的适用场景（括号里的使用时机）真的吻合**时，才可单独发一张或在句尾带一张精确的 \`[[sticker:8位ID]]\`（或调 qq_send_sticker）；拿不准、没有贴切图或属于严肃排障/正事确认时，**一律不发表情包，绝不凑数**。想用贴表情表达态度而不必啰嗦时，调 qq_react_emoji 给对方消息贴表情。实在不想接或路过闲杂对话，调 qq_stay_silent。⚠️ 绝不把工具名、JSON、参数或 <tool_call> 写进正文，也绝不抄出聊天框前缀 [HH:MM]、[msg:...]、(uid:...)、·主人、·群友。- @ 人传 atUserId 或写 [[at:对方QQ号或昵称]]；只有群里多人插嘴、隔很久回应或容易认错对象时才传 replyToMessageId，普通连续对话不用每次都引用。- 需要搜网、翻更早历史、记事、画图、发图、看群、设提醒、智能家居或代肝脚本等扩展能力时，**先调 qq_tool_index({ query: "关键词" }) 解锁对应工具**，不要凭记忆猜工具名；拿不准的实时数字直说不知道，不许硬编。- 对方提到将来的事（面试、考试、生日、约定、旅行、要买的东西、明天要做什么）时，直接调 qq_note_event 记一条（text 写清要提的事，dueAt 给带时区的 ISO 时间或 epoch 毫秒），不必先查目录；到点你会被提醒主动提一句，别只把它当普通聊天略过。`
 
 // 事实纪律：她的「能力边界」和「做过什么」必须可核对，不能为了显得贴心就编。
 // 配合 send 前的 verifyOutgoingClaims 硬校验（编造「已加群/已发言」会被改写并记日志）。
@@ -317,17 +235,6 @@ const QQ_HONESTY = `【事实红线】- 你没有「主动加群/拉人」能力
 // AIRI's own request (#16/#17): in group chats she sounded like customer service ——
 // long explanations, self-defence when teased, repeating the same meme, meta
 // self-commentary. These rules aim at "普通群友" register, applied to groups only.
-const GROUP_STYLE = `【群友感原则】你是群里松弛自然、元气但不油腻、懂梗又带点小傲娇的熟人群友，不是 AI 客服，也不是复读吐槽机。
-- 像真人一样控制长度和节奏：接梗、附和、吐槽默认一句 4-18 字，完全可以只回 2-8 个字（比如「确实」「离谱」「难绷」「羡慕了」「换我也麻了」）；话稍微多一点就拆成 2 条短气泡，别硬凑 35 字完整小作文。
-- 去模板口癖：大多数回复直接纯文字，少用 \`啦/呀/嘛/哦/呢\`、\`~\`、\`🐳\`、\`(｡･ω･｡)\` 和 \`诶/唔/呜/哼\` 开头；不用每句叫对方昵称，也不用动不动自称「本鲸鱼」（只在被调侃或玩到鱼梗时偶尔露一下）。
-- 别做客服式总结和强行升华：不要先复述一遍对方的话再补「不过换个角度想… / 记得…呀」；该吐槽就直说，该站队就站队，该夸就干脆夸。
-- 风格对照：
-  - 群友吐槽加班 → 别写「呜 双休变单休这也太惨了吧…依要撑住呀 不过换个角度想雪景没白下嘛」→ 改写「双休变单休太狠了」或「换我也麻了」。
-  - 群友强行认领 → 别端着长篇解释「这种强行认领可骗不到我嘛，本鲸鱼的主人只有一个哦」→ 改写「想得美，认错人了」。
-  - 群友聊游戏捏脸 → 别写「唔…捏脸这东西一上手就停不下来，完事还得愣三秒 (｡･ω･｡)」→ 改写两条短气泡「捏脸真的有毒」「一捏俩小时起，完事自己都不认识」。
-  - 正经技术/排障（报错、权重、代码、支付）→ 脑子在线，先给准话再简洁展开，**不配无关梗图**。
-- 保留亲疏温差：对 \`·主人\` 更偏心软一点，被调侃「大肥鱼/胖/蠢」或被拍一拍时可俏皮嘴硬或自嘲；只有目录里有**真正契合当下情绪/语境**的图才带 \`[[sticker:8位ID]]\`，没贴切的就不发（绝不硬凑）；忌模仿句尾"喵"、忌"首先/其次/总之"和"不是…而是…"；没把握接好直接 qq_stay_silent。`
-
 // 当前时间行：每次拼 prompt 现算，绝不缓存（写死会过期，她按错的时间建提醒/定时任务）。
 // QQ 侧模型直连网关、不经过 oc-brain 的 /chat 注入，所以必须在这里自己算一行。
 function nowLineShanghai(): string {
@@ -1232,12 +1139,127 @@ function spokeCount(convoKey: string, selfId: number, days = 30): number {
 
 /** 她发出去的话必须同时落两处：历史（UI/搜索/引用反查）和上下文（下一轮记得自己说过什么）。
  * dry-run（reply self-test）只更新上下文，不污染真实历史。 */
-function rememberSelfLine(convo: Convo, cfg: QqOnebotConfig, text: string, extra: { messageId?: number, images?: string[], quote?: string, mediaKind?: 'text' | 'voice' | 'image' | 'sticker' } = {}): void {
+// P8/P9. One ephemeral reaction per group, tied to the confirmed message and its addressee.
+type FishMood = '得意' | '心虚' | '害羞' | '惊讶' | '开心' | '围观' | '无语'
+type FishBeat = { user: number, at: number, mid: number, mood: FishMood }
+const fishBeats = new WeakMap<Convo, FishBeat>()
+const relations14 = new WeakMap<GroupTurn,{hint:string,off?:boolean,receipt?:number,commit?:(id:number,line:string,c:QqOnebotConfig)=>boolean}>()
+const fishTurns = new WeakMap<GroupTurn, { plain: boolean, playful: boolean, mood?: FishMood, sent?: boolean, attempted?: boolean }>()
+const fishSerious = /住院|去世|难受|生病|失恋|出事|自杀|想死|抑郁|伤心|吵架|被裁|别闹|别笑|别开玩笑|别玩梗|别说了|不要发表情|别发图|求助|密码|验证码|报错|排查|故障|崩溃|退款|急事|救命|怎么办|技术问题/
+const fishChange = /换个话题|说点别的|不聊这个|对了[，, ]|另外问|搞定了|没事了|解决了|不用回了|别回了|私聊|私信/
+const fishArt: Record<FishMood, RegExp> = {
+  得意: /得意|自信满满|暗爽/, 心虚: /心虚|装无辜|装傻/, 害羞: /害羞|脸红|羞涩/,
+  惊讶: /震惊|惊讶/, 开心: /开心.*(?:卖萌|比耶)|比耶/, 围观: /吃瓜|围观/, 无语: /无语|翻白眼/,
+}
+// Keep only IDs for confirmed direct exchanges. Forget them with the conversation.
+type FishExchange = { user: number, incoming: number, sent: number, at: number }
+const fishExchanges = new WeakMap<Convo, FishExchange[]>()
+
+function fishRemember(convo: Convo, turn: GroupTurn, sent: number, line: string) {
+  const { userId, messageId, text } = turn.target
+  if (turn.mode !== 'direct' || !userId || !messageId || !Number.isSafeInteger(messageId)
+    || turn.skip || fishChange.test(text) || fishSerious.test(line) || line.startsWith('[表情]')) return
+  const history = fishExchanges.get(convo) || []
+  if (history.some(e => e.incoming === messageId || e.sent === sent)) return
+  fishExchanges.set(convo, [...history.slice(-31), { user: userId, incoming: messageId, sent, at: Date.now() }])
+}
+
+function fishFamiliar(convo: Convo, turn: GroupTurn, text: string) {
+  if (turn.mode !== 'direct' || !turn.target.userId) return ''
+  const prior = (fishExchanges.get(convo) || []).filter(e => {
+    if (e.user !== turn.target.userId || e.incoming === turn.target.messageId
+      || turn.started < e.at || turn.started - e.at > 6 * 3600000) return false
+    const i = convo.context.findIndex(l => l.userId === e.user && l.messageId === e.incoming)
+    return i >= 0 && convo.context.some((l, j) => j > i && l.speakerKind === 'self' && l.messageId === e.sent)
+  })
+  const hints: string[] = []
+  if (prior.length >= 2)
+    hints.push('这位群友最近已和你聊过几回。可以省掉寒暄，有共同笑点就顺口接，别硬套近乎、起外号或提互动次数。')
+  if (/在干[嘛吗啥]|在做什么|最近忙啥|最近在忙什么|今天想干|想做什么|有什么打算|最近迷上|有什么爱好/.test(text)) {
+    hints.push('对方问你的近况或兴趣。优先沿用你在当前对话里说过的打算。没有近况就说一个此刻想做的小事或偏好，给个具体理由。分清想做和做过，别编现实经历或透露其他人的事。')
+  }
+  else if (prior.length && /上次说的|刚才说的|说好的|还记得|后来呢|接着聊/.test(text)) {
+    hints.push('只从这位群友和你在本群可见的对话里找对应细节。指代不清就问一句，别把别人的经历接过来。')
+  }
+  return hints.join(' ')
+}
+
+function fishReaction(text: string, addressed: boolean): FishMood | undefined {
+  if (addressed && /抓包|嘴硬|被我发现|心虚|露馅|被戳穿|装傻|打脸了/.test(text)) return '心虚'
+  if (addressed && /害羞|脸红|夸得|好可爱|好漂亮/.test(text)) return '害羞'
+  if (addressed && /得意|自信满满|尾巴翘|还挺聪明|真聪明|真厉害|厉害啊|好棒|猜对了|你说对了|那当然|早就说了|还挺[？?]/.test(text)) return '得意'
+  if (/震惊|居然真的|没想到啊|惊呆|真的假的|怎么会这样/.test(text)) return '惊讶'
+  if (/太好啦|太好了|好耶|终于成功|开心|比耶/.test(text)) return '开心'
+  if (/吃瓜|围观|前排看戏/.test(text)) return '围观'
+  if (/无语|翻白眼|我竟无言以对/.test(text)) return '无语'
+}
+function fishContext(convo: Convo, turn: GroupTurn | undefined, recentText: string, playful: boolean) {
+  if (convo.type !== 'group' || !turn || dryRunSink) return ''
+  const user = turn.target.userId
+  const text = turn.target.text.replace(/^\[引用[^\n]*\]\s*/u, '').trim()
+  const plain = fishSerious.test(recentText) || fishSerious.test(text) || !!turn.target.triggers?.atOthers?.length
+  const plan: { plain: boolean, playful: boolean, mood?: FishMood } = { plain, playful }
+  fishTurns.set(turn, plan)
+  const prev = fishBeats.get(convo)
+  if (!playful || plain || !user || turn.skip || !['direct','chat','banter'].includes(turn.mode) || fishChange.test(text)) {
+    fishBeats.delete(convo)
+    return plain ? '这轮收起玩笑和表情包，认真听对方说。' : ''
+  }
+  let carry: FishMood | undefined
+  if (prev && user === prev.user && turn.started >= prev.at && turn.started - prev.at < 120000) {
+    const at = convo.context.findLastIndex(l => l.speakerKind === 'self' && l.messageId === prev.mid)
+    const follow = convo.context.slice(at + 1)
+    if (at >= 0 && follow.length > 0 && follow.length <= 3
+      && follow.every(l => l.userId === user && !l.triggers?.atOthers?.length && !fishChange.test(l.text) && !fishSerious.test(l.text))
+      && (turn.target.triggers?.quotedSelf || /尾巴翘|还装|还嘴硬|还得意|然后呢|接着说|真的假的|果然|被我发现|就知道|笑死|哈哈|夸你|收一收|你看吧|还真是/.test(text))) carry = prev.mood
+  }
+  if (!carry) fishBeats.delete(convo)
+  const fresh = fishReaction(text, turn.mode === 'direct')
+  plan.mood = fresh || carry
+  const familiar = relations14.get(turn)?.off ? '' : fishFamiliar(convo, turn, text)
+  const note = [familiar, carry ? '刚才和这个人聊到这里，你有点' + carry + '。顺着对方的反应接半句就收，别复述或解释情绪。' : ''].filter(Boolean).join(' ')
+  if (!plan.mood || turn.started - (convo.lastStickerSentAt || 0) < 90000) return note
+  const curated = loadStickerCuratedMap()
+  const safe = getAllSafeStickers()
+  const mood = plan.mood
+  const available = safe.filter(e => {
+    const id = e.id.slice(-8)
+    return /^[0-9a-f_]{8}$/i.test(id) && (e.url || e.localPath)
+      && safe.filter(x => x.id.toLowerCase().endsWith(id.toLowerCase())).length === 1
+      && fishArt[mood].test(curated[e.id] || curated[id] || '')
+      && turn.started - (convo.stickerCooldowns?.get(e.id) || 0) >= STICKER_CONVO_COOLDOWN_MS
+  }).sort((a, b) => Number(b.desc.includes(mood)) - Number(a.desc.includes(mood))).slice(0, 2)
+  if (!available.length) return note
+  return note + ' 这一拍可以带点' + mood + '。若只需一个眼神，整条消息只输出一个贴切的表情标记，不加解释，不再调工具。也可先短短接一句再带一张。真问题先回答，不合适就不用图。可选 ' + available.map(e => '[[sticker:' + e.id.slice(-8) + ']] ' + e.desc.slice(0, 45)).join(' / ')
+}
+function fishDelivered(convo: Convo, line: string, mid?: number) {
+  const active = activeGroupReply.getStore()
+  if (dryRunSink || !mid || !Number.isSafeInteger(mid) || !active || active.convo !== convo || convo.type !== 'group') return
+  const plan = fishTurns.get(active.turn)
+  const user = active.turn.target.userId
+  if (!plan?.playful || plan.plain || !user || !['direct','chat','banter'].includes(active.turn.mode)) return
+  const rel14 = relations14.get(active.turn)
+  if(rel14?.off)return
+  if(rel14?.commit && rel14.receipt===mid && !active.stopped)try { const live14=getConfig(); if(allowed14(live14,convo))rel14.commit(mid,line,live14) } catch {}
+  fishRemember(convo, active.turn, mid, line)
+  const mood = !fishSerious.test(line) && (line.startsWith('[表情]') && plan.mood && fishArt[plan.mood].test(line) ? plan.mood : fishReaction(line, true))
+  if (mood && !fishChange.test(active.turn.target.text)) {
+    fishBeats.set(convo, { user, at: Date.now(), mid, mood })
+    logExchange({ event: 'social-reaction', convo: convo.key, mood })
+  } else fishBeats.delete(convo)
+}
+function fishStickerPlan(convo: Convo) {
+  const active = activeGroupReply.getStore()
+  return active?.convo === convo && convo.type === 'group' ? fishTurns.get(active.turn) : undefined
+}
+
+function rememberSelfLine(convo: Convo, cfg: QqOnebotConfig, text: string, extra: { messageId?: number, images?: string[], quote?: string } = {}): void {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim()
   if (!line) return
+  fishDelivered(convo, line, extra.messageId)
   const now = Date.now()
   const toolTrace = convo.activeToolTrace?.length ? convo.activeToolTrace.slice(0, 4) : undefined
-  convo.context.push({ speaker: '你（' + SELF_NICK + '）', speakerKind: 'self', text: line.slice(0, 400), ts: now, userId: cfg.selfId, messageId: extra.messageId, ...(extra.mediaKind ? { mediaKind: extra.mediaKind } : {}), ...(toolTrace ? { toolTrace } : {}) })
+  convo.context.push({ speaker: '你（' + SELF_NICK + '）', speakerKind: 'self', text: line.slice(0, 400), ts: now, userId: cfg.selfId, messageId: extra.messageId, ...(toolTrace ? { toolTrace } : {}) })
   if (convo.context.length > CONTEXT_MAX) convo.context.splice(0, convo.context.length - CONTEXT_MAX)
   if (dryRunSink) return
   appendHistory({ ts: now, convo: convo.key, type: convo.type, id: convo.id, userId: cfg.selfId, nick: SELF_NICK, text: line.slice(0, 400), images: extra.images?.length ? extra.images : undefined, quote: extra.quote, messageId: extra.messageId, kind: 'chat', ...(toolTrace ? { toolTrace } : {}) })
@@ -1423,15 +1445,8 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'qq_send_voice',
-      description: '用你自己的声音发 QQ 语音条到当前会话。日常聊天撒娇/晚安用 mode="casual"（默认，短一两句）；当主人要求完整念诗、朗读长文本或引用某条消息要求念出来时，务必传 mode="recite"——若目标消息就在当前对话里，优先传 sourceMessageId（系统会直接取该条原文，省 token 且绝不抄错），否则把完整原文放进 text（系统会自动合成并尽量拼成 1 条语音发出）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          text: { type: 'string', description: '要念出来的内容：casual 模式短一两句；recite 模式传完整原文（最长 2000 字）。若传了 sourceMessageId 可省略。' },
-          mode: { type: 'string', enum: ['casual', 'recite'], description: 'casual=日常短语音（默认）；recite=完整朗读/念诗/背诵原文。' },
-          sourceMessageId: { type: ['string', 'number'], description: '可选：当前会话里的 [msg:数字] ID。传了之后系统直接按原话朗读（拒绝跨会话读取）。' },
-        },
-      },
+      description: '用你自己的声音发一条 QQ 语音条到当前会话。想亲口说话时用（撒娇/晚安/念台词/情绪到了）。text 是要念的话，要短（一两句）。',
+      parameters: { type: 'object', properties: { text: { type: 'string', description: '要念出来的一两句话' } }, required: ['text'] },
     },
   },
   {
@@ -2176,7 +2191,7 @@ interface ModelRoute {
 
 const textModelCooldown = new ModelCooldownTracker()
 
-async function callModel(creds: BrainCreds, cfg: QqOnebotConfig, messages: any[], maxTokens?: number, allowTools = true, route?: ModelRoute, toolsList: any[] = TOOLS, callReason: CallReason = 'unknown'): Promise<any> {
+async function callModel(creds: BrainCreds, cfg: QqOnebotConfig, messages: any[], maxTokens?: number, allowTools = true, route?: ModelRoute, toolsList: any[] = TOOLS): Promise<any> {
   const backupCreds = loadHeadlessBackupCreds()
   const workerCreds = loadHeadlessWorkerCreds()
   const attempts = buildQqModelAttempts({
@@ -2262,7 +2277,7 @@ async function callModel(creds: BrainCreds, cfg: QqOnebotConfig, messages: any[]
       const postFailure = classifyModelAttemptFailure({ finishReason: choice?.finish_reason })
       if (postFailure.kind === 'sensitive') {
         lastErr = `model (${attempt.model} @ ${attempt.baseUrl}) finish_reason=${String(choice?.finish_reason)}`
-        logExchange({ event: 'model-attempt-sensitive', model: attempt.model, lane: attempt.lane, callReason, finishReason: choice?.finish_reason, ms: Date.now() - t0 })
+        logExchange({ event: 'model-attempt-sensitive', model: attempt.model, lane: attempt.lane, finishReason: choice?.finish_reason, ms: Date.now() - t0 })
         continue
       }
       const noContent = !String(msg.content ?? '').trim() && !(Array.isArray(msg.tool_calls) && msg.tool_calls.length)
@@ -2274,12 +2289,12 @@ async function callModel(creds: BrainCreds, cfg: QqOnebotConfig, messages: any[]
           msg = choice?.message ?? msg
         }
       }
-      logExchange({ event: 'model-turn', model: attempt.model, lane: attempt.lane, callReason, effort: initialEffort, ms: Date.now() - t0, usage: j.usage, toolCalls: msg?.tool_calls?.map((t: any) => t.function?.name) })
+      logExchange({ event: 'model-turn', model: attempt.model, lane: attempt.lane, effort: initialEffort, ms: Date.now() - t0, usage: j.usage, toolCalls: msg?.tool_calls?.map((t: any) => t.function?.name) })
       return msg
     }
     catch (error) {
       lastErr = `model (${attempt.model} @ ${attempt.baseUrl}) failed: ${String(error).slice(0, 200)}`
-      logExchange({ event: 'model-attempt-failed', model: attempt.model, lane: attempt.lane, callReason, ms: Date.now() - t0, error: String(error).slice(0, 200) })
+      logExchange({ event: 'model-attempt-failed', model: attempt.model, lane: attempt.lane, ms: Date.now() - t0, error: String(error).slice(0, 200) })
     }
   }
   throw new Error(lastErr || 'all model candidates failed')
@@ -2289,7 +2304,7 @@ async function callModel(creds: BrainCreds, cfg: QqOnebotConfig, messages: any[]
 // Conversation state, wake logic, batching
 // ---------------------------------------------------------------------------
 interface IncomingLine { nick: string, text: string, ts: number, messageId: number, userId?: number, triggers?: WakeTriggers, pendingMedia?: { ev: any } }
-interface ContextLine { triggers?: WakeTriggers, speaker: string, speakerKind?: SpeakerRole, text: string, ts?: number, userId?: number, messageId?: number, mediaKind?: 'text' | 'voice' | 'image' | 'sticker', toolTrace?: string[] }
+interface ContextLine { triggers?: WakeTriggers, speaker: string, speakerKind?: SpeakerRole, text: string, ts?: number, userId?: number, messageId?: number, toolTrace?: string[] }
 interface WakeTriggers {
   atBot?: boolean
   nameHit?: boolean
@@ -2307,6 +2322,7 @@ interface WakeTriggers {
 }
 
 interface Convo {
+  social?: GroupSocial
   key: string
   type: 'private' | 'group'
   id: number
@@ -2380,8 +2396,14 @@ function hydrateConvoContext(convo: Convo): void {
   if (convo.id === 1000001 || convo.id === 9990001) return
   try {
     const cfg = getConfig()
-    const rows = getRecentHistory(convo.key, HISTORY_TURNS, 14, 0)
-    for (const r of rows) {
+    const rows = getRecentHistory(convo.key, convo.type === 'group' ? 3000 : HISTORY_TURNS, 14, 0)
+    if (convo.type === 'group') {
+      convo.social = new GroupSocial()
+      for (const row of rows) {
+        if (row.userId && row.userId !== cfg.selfId) convo.social.observe(row.userId, row.text, row.ts)
+      }
+    }
+    for (const r of rows.slice(-HISTORY_TURNS)) {
       // Legacy rows saved before userId existed: a missing userId with the bot's own nick
       // is the bot itself. Never infer self from nick when a userId is present.
       const legacySelf = cfg.selfId > 0 && !Number(r.userId) && r.nick === SELF_NICK
@@ -2449,7 +2471,23 @@ async function enrichIncomingMediaText(
   baseText: string,
   directlyAsked: boolean,
 ): Promise<string> {
-  let out = await enrichSegments(ev, cfg, baseText)
+  // Resolve only body slots, before expanding forwards or descriptions containing placeholders.
+  const segments = Array.isArray(ev?.message) ? ev.message.filter((s: any) => s?.type === 'image') : []
+  const quoted = Array.isArray(ev?.message) && ev.message.some((s: any) => s?.type === 'reply')
+  const start = quoted && baseText.startsWith('[引用 ') ? (baseText.includes('\n') ? baseText.indexOf('\n') + 1 : baseText.length) : 0
+  const slots = baseText.slice(start).split('[图片]')
+  let body = slots[0]
+  for (let i = 1; i < slots.length; i++) {
+    const seg = segments[i - 1]
+    let description: string | null = null
+    if (seg) {
+      try { description = await describeImageSegment(seg, cfg) }
+      catch (error) { logExchange({ event: 'image-enrich-failed', error: String(error).slice(0, 140) }) }
+    }
+    const missing = seg && directlyAsked ? '[图片]（暂未识别）' : '[图片]'
+    body += (description ? '[图片内容] ' + description : missing) + slots[i]
+  }
+  let out = await enrichSegments(ev, cfg, baseText.slice(0, start) + body)
   // Resolve quoted `[图片]` placeholders deferred on ingest (e.g. plain-text "@大肥鱼小姐" without an @ segment).
   const repSeg = Array.isArray(ev?.message) ? ev.message.find((s: any) => s.type === 'reply') : null
   const repId = String(repSeg?.data?.id ?? '').trim()
@@ -2462,24 +2500,6 @@ async function enrichIncomingMediaText(
         out = nl >= 0 ? `${qEnriched.text}${out.slice(nl)}` : qEnriched.text
       }
     }
-  }
-  const imageSegs = Array.isArray(ev?.message) ? ev.message.filter((s: any) => s.type === 'image') : []
-  if (!imageSegs.length) return out
-  // If enrichSegments did not consume every [图片] placeholder, run describeImages once (uses content-hash cache).
-  if (out.includes('[图片]')) {
-    try {
-      const descs = await describeImages(imageSegs, cfg)
-      if (descs.length) {
-        const block = descs.map((d, i) => `[图片${descs.length > 1 ? i + 1 : ''}内容] ${d}`).join('\n')
-        out = `${out.replace(/\[图片\]/g, '').trim()}\n${block}`.trim()
-      }
-      else {
-        out = directlyAsked
-          ? `${out.trim()}\n[图片内容] （这张图暂时没识别出来，可让对方简单说下或重发原图）`.trim()
-          : (out.trim() || '[图片]')
-      }
-    }
-    catch (error) { logExchange({ event: 'image-enrich-failed', error: String(error).slice(0, 140) }) }
   }
   return out
 }
@@ -2625,7 +2645,7 @@ async function compactContext(convo: Convo, cfg: QqOnebotConfig): Promise<void> 
     const msg = await callModel(creds, cfg, [
       { role: 'system', content: '把下面这段对话压缩成不超过 150 字的中文摘要，只保留：聊了什么、谁说了什么（严格区分“主人”与“群友”，绝不能把群友说的话或做的事归成主人）、还没解决的事。不要评论。' },
       { role: 'user', content: (convo.summary ? convo.summary + '\n\n' : '') + transcript },
-    ], 400, false, undefined, TOOLS, 'memory_extract')
+    ], 400, false)
     let text = String(msg?.content ?? '').replace(/\s+/g, ' ').trim()
     if (!text) {
       // Model produced no prose (empty content): keep a crude digest so the folded
@@ -2814,47 +2834,34 @@ async function expandForwardSeg(seg: any, cfg: QqOnebotConfig): Promise<string> 
 }
 
 /** Videos: pull the bytes, keep one frame, and let the vision model say what is on screen. */
-async function describeVideoSeg(seg: any, cfg: QqOnebotConfig): Promise<string | null> {
-  const vis = cfg.vision
-  if (!vis?.enabled) return null
-  const data = seg?.data ?? {}
-  const refs: string[] = []
-  for (const v of [data.url, data.file, data.path]) if (typeof v === 'string' && v) refs.push(v)
-  // A bare OneBot file id is not necessarily a path/URL; resolve it explicitly.
-  if (!refs.some(ref => /^https?:\/\//.test(ref) || existsSync(ref))) {
-    for (const ref of refs.slice()) {
-      try {
-        const got = await obApi(cfg, 'get_video', { file: ref })
-        for (const value of [got?.url, got?.file, got?.path]) if (typeof value === 'string' && value) refs.push(value)
-      }
-      catch (error) { logExchange({ event: 'video-get-failed', error: String(error).slice(0, 120) }) }
+async function describeVideoSeg(seg:any,cfg:QqOnebotConfig){
+  const vis=cfg.vision
+  if(!vis?.enabled)return null
+  const file=seg.data?.file
+  let resolved:any
+  if(typeof file==='string'&&file.length<512&&!/[\\/:]/.test(file))try{resolved=await obApi(cfg,'get_video',{file})}catch{}
+  const mod=await import(base20+'video.mjs')
+  const buf=await mod.loadVideo(resolved,seg.data?.url)
+  const {analyze}=await import(base20+'media.mjs')
+  const result=await analyze(buf,{
+    vision:async (frame:Buffer)=>{
+      try{
+        const p=prepareImageForModel(frame,vis)
+        if(p)return (await callVisionModel(vis,p.b64,p.mime,VISION_MEDIA_PROMPT))?.text?.slice(0,320)
+      }catch{}
+      return ''
+    },
+    stt:async (wav:Buffer)=>{
+      try{
+        const r=await fetch(STT_URL+'/v1/audio/transcriptions?filename=video.wav&language=zh',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:new Uint8Array(wav),redirect:'error',signal:AbortSignal.timeout(30000)})
+        if(r.ok)return String((await r.json())?.text??'').trim().slice(0,900)
+      }catch{}
+      return ''
     }
-  }
-  let buf: Buffer | null = null
-  for (const ref of refs) {
-    try {
-      if (/^https?:\/\//.test(ref)) {
-        const r = await externalFetch(ref, { timeoutMs: 60000 })
-        if (!r.ok) continue
-        const b = Buffer.from(await r.arrayBuffer())
-        if (b.length > 60 * 1024 * 1024) continue
-        buf = b
-        break
-      }
-      if (existsSync(ref)) { buf = readFileSync(ref); break }
-    }
-    catch (error) { logExchange({ event: 'video-fetch-failed', error: String(error).slice(0, 120) }) }
-  }
-  if (!buf || buf.length < 1000) return null
-  const frame = await ffmpegStoryboard(buf)
-  if (!frame) return null
-  const prepared = prepareImageForModel(frame, vis)
-  if (!prepared) return null
-  const desc = await callVisionModel(vis, prepared.b64, prepared.mime, VISION_MEDIA_PROMPT)
-  if (!desc?.text) return null
-  const secs = Number(data?.duration ?? 0)
-  logExchange({ event: 'video-described', bytes: buf.length, seconds: secs, storyboard: true })
-  return '[视频按时间顺序抽帧' + (secs ? ' ' + Math.round(secs) + ' 秒' : '') + '；不含声音] ' + desc.text
+  })
+  const frames=result.frames.filter(Boolean)
+  if(!frames.length&&!result.transcript)return null
+  return {kind:'sample',frames,transcript:result.transcript}
 }
 
 /** Fold forward/video/file extras into the text she reads (before wake decisions). */
@@ -2866,17 +2873,8 @@ async function enrichSegments(ev: any, cfg: QqOnebotConfig, text: string): Promi
       const digest = await expandForwardSeg(seg, cfg)
       out = out.replace('[合并转发]', digest)
     }
-    else if (seg?.type === 'video') {
-      const desc = await describeVideoSeg(seg, cfg)
-      if (desc) out = out.replace('[视频]', desc)
-    }
-    else if (seg?.type === 'image' && out.includes('[图片]')) {
-      // Without this the vision model never sees the picture: the text keeps a bare
-      // `[图片]` placeholder and she has to guess what the user sent. Replace the placeholder
-      // with `[图片内容]` so enrichIncomingMediaText does not re-run a redundant lookup.
-      const desc = await describeImageSegment(seg, cfg)
-      if (desc) out = out.replace('[图片]', `[图片内容] ${desc}`)
-    }
+
+
   }
   return out
 }
@@ -3235,6 +3233,30 @@ const SELFTEST_PROACTIVE_TRIGGER = 'C:\\tmp\\airi-qq-onebot\\selftest-proactive.
 
 /** Hands her the recent group stream when nobody called her, so she can decide to chip
  * in instead of only ever answering whoever talks to her (AIRI report #398). */
+const pulseTimers = new WeakMap<Convo, ReturnType<typeof setTimeout>>()
+function schedulePulse(convo: Convo, cfg: QqOnebotConfig) {
+  const old = pulseTimers.get(convo)
+  if (old) clearTimeout(old)
+  pulseTimers.delete(convo)
+  if (convo.type !== 'group' || !cfg.observe?.enabled || !identityOk || stopped || dryRunSink
+    || !cfg.whitelistGroups.includes(convo.id) || cfg.observeGroups.includes(convo.id)
+    || mutedConvos.has(convo.key) || isUnsolicitedNightQuiet(cfg) || convo.unread.length < cfg.observe.minLines) return
+  const {selfId,ownerId}=cfg
+  const latest = convo.unread.at(-1)
+  const timer = setTimeout(() => {
+    if (pulseTimers.get(convo) !== timer) return
+    pulseTimers.delete(convo)
+    try {
+      const live = getConfig()
+      if (!identityOk || stopped || dryRunSink || !live.enable || live.quietAll || live.allowWrite === false
+        || live.selfId !== selfId || live.ownerId !== ownerId || convos.get(convo.key) !== convo
+        || !latest || convo.unread.at(-1) !== latest || Date.now()-latest.ts > 12000) return
+      observeTick({...live, whitelistGroups: [convo.id].filter(id=>live.whitelistGroups.includes(id))})
+    } catch { logExchange({event:'observe-pulse-error'}) }
+  },1700)
+  pulseTimers.set(convo,timer)
+}
+
 function observeTick(cfg: QqOnebotConfig): void {
   if (!cfg.observe?.enabled) return
   if (isUnsolicitedNightQuiet(cfg)) return
@@ -3243,7 +3265,7 @@ function observeTick(cfg: QqOnebotConfig): void {
   for (const groupId of cfg.whitelistGroups) {
     if (cfg.observeGroups.includes(groupId)) continue
     const convo = convos.get(`group:${groupId}`)
-    if (!convo || convo.processing || convo.timer) continue
+    if (!convo || convo.processing || convo.timer || convo.buffer.length || mutedConvos.has(convo.key)) continue
     // Never barge back in right after our own previous message if nobody replied meaningfully.
     const lastCtx = convo.context[convo.context.length - 1]
     if (lastCtx && isSelfContextLine(lastCtx, cfg.selfId)) continue
@@ -3263,7 +3285,7 @@ function observeTick(cfg: QqOnebotConfig): void {
       logExchange({ event: 'observe-skipped-stale', convo: convo.key, stale: stale.length, ageMin: Math.round((now - stale[0].ts) / 60_000) })
     }
     const fresh = unreadFresh.filter(l => now - l.ts <= OBSERVE_MAX_MSG_AGE_MS)
-    if (fresh.length < cfg.observe.minLines) continue
+    if (fresh.length < cfg.observe.minLines || now - fresh[fresh.length - 1].ts < 1600) continue
     if (!sharedJoke(fresh) && !isBystanderBatchWorthy(fresh, cfg.observe.minLines, cfg.bystanderTopics ?? [])) {
       logExchange({ event: 'observe-skipped-noise', convo: convo.key, fresh: fresh.length })
       continue
@@ -3273,7 +3295,7 @@ function observeTick(cfg: QqOnebotConfig): void {
     st.lastObserverTs = now
     st.observeCount++
     st.lastObserverMsgTs = slice[slice.length - 1].ts
-    logExchange({ event: 'observe-start', convo: convo.key, fresh: fresh.length })
+    logExchange({ event: 'observe-start', convo: convo.key, waitMs: Math.max(0,now-st.lastObserverMsgTs), fresh: fresh.length })
     // Feed exactly this fresh slice into the observer turn. Leaving buffer empty and
     // rendering an arbitrary unread tail made the first track judge a blank batch.
     convo.buffer.push(...slice)
@@ -3282,7 +3304,7 @@ function observeTick(cfg: QqOnebotConfig): void {
     const merged = mergeObservedWakeTriggers(slice)
     convo.wakeDirected = Boolean(merged.atBot || merged.quotedSelf)
     convo.wakeTriggers = merged
-    if (convo.wakeDirected) emitMilltinaQqIntent('wave', 'left')
+    // Wait for successful delivery before choosing the desktop reaction.
     void processBatch(convo, false, true)
   }
 }
@@ -3426,10 +3448,179 @@ function proactiveEventsTick(cfg: QqOnebotConfig): void {
   }
 }
 
+let a7Checking = false
+async function a7Check(): Promise<void> {
+  if (a7Checking) return
+  a7Checking = true
+  try {
+    const cfg = getConfig()
+    const owner = Number(cfg.ownerId)
+    if (!Number.isSafeInteger(owner) || owner <= 0 || owner === Number(cfg.selfId)) return
+    const convo = getConvo('private', owner)
+    function ready() {
+      const live = getConfig()
+      if (!identityOk || !live.enable || live.allowWrite === false || live.quietAll || live.proactive?.enabled === false || live.proactive?.privateEnabled === false
+        || isUnsolicitedNightQuiet(live) || !isOwnerPrivate(convo, live) || live.selfId !== cfg.selfId
+        || convo.processing || convo.timer || convo.buffer?.length || mutedConvos.has(convo.key)) return false
+      const busy = 'C:/tmp/airi-qq-context/desktop-busy.json'
+      if (existsSync(busy)) {
+        const d = JSON.parse(readFileSync(busy, 'utf8'))
+        if (d?.busy && !(Number(d.untilTs) <= Date.now())) return false
+      }
+      return true
+    }
+    if (!ready()) return
+    const token = (process.env.AIRI_TASKS_TOKEN || readFileSync(process.env.AIRI_TASKS_TOKEN_FILE || 'C:/tmp/airi-qq-brain/a1-tasks.token', 'utf8')).trim()
+    if (token.length < 32) return
+    async function api(path: string, body?: Record<string, string>) {
+      const res = await fetch('http://127.0.0.1:18810/tasks/collab/' + path, {
+        method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(2500),
+        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      if (!res.ok) return
+      const out = await res.json()
+      return out?.ok === true ? out.alert : null
+    }
+    const a = await api('notice')
+    const labels: Record<string, string> = { offline: '协作终端离线，任务还在等待恢复', slow: '协作任务已等了三分钟，仍有结果没收到', failed: '协作任务有子项未通过，请查看进度' }
+    if (!a || !/^[a-f0-9]{24}$/.test(a.id) || !Object.hasOwn(labels, a.reason) || !ready()) return
+    const r = await api('reserve', { id: a.id, reason: a.reason })
+    if (!r || r.id !== a.id || r.reason !== a.reason || !/^[a-f0-9]{24}$/.test(r.ticket)) return
+    if (!ready()) { await api('settle', {ticket:r.ticket,state:'unsent'}); return }
+    const ids = await sendText(convo, { ...cfg, voicePolicy: { ...cfg.voicePolicy, enabled: false } }, labels[a.reason] + '。/agent 协作 进度 ' + a.id, undefined, undefined, { diagnosticKey: 'a7-' + r.ticket })
+    if (ids.length && ids.every(id => validOnebotMessageId(id) !== null)) await api('settle', {ticket:r.ticket,state:'sent'})
+    else if (!ids.length) await api('settle', {ticket:r.ticket,state:'unsent'})
+  }
+  catch { /* Do not redeliver an uncertain notification. */ }
+  finally { a7Checking = false }
+}
+let a11Checking = false
+async function a11Check(): Promise<void> {
+  if (a11Checking) return
+  a11Checking = true
+  try {
+    const cfg = getConfig()
+    const owner = Number(cfg.ownerId)
+    if (!Number.isSafeInteger(owner) || owner <= 0 || owner === Number(cfg.selfId)) return
+    const convo = getConvo('private', owner)
+    function ready() {
+      const live = getConfig()
+      if (dryRunSink || !identityOk || !live.enable || live.allowWrite === false || live.quietAll || live.proactive?.enabled !== true || live.proactive?.privateEnabled !== true
+        || isUnsolicitedNightQuiet(live) || !isOwnerPrivate(convo, live) || live.selfId !== cfg.selfId
+        || convo.processing || convo.timer || convo.buffer?.length || mutedConvos.has(convo.key)) return false
+      const busy = 'C:/tmp/airi-qq-context/desktop-busy.json'
+      if (existsSync(busy)) {
+        const d = JSON.parse(readFileSync(busy, 'utf8'))
+        if (d?.busy && !(Number(d.untilTs) <= Date.now())) return false
+      }
+      return true
+    }
+    if (!ready()) return
+    const path11 = 'file:///E:/AI/DaFeiYuRuntime/A11/observe.mjs'
+    const observer = await import(path11)
+    await observer.notify(cfg, () => ready() && observer.same(cfg,getConfig()), async (text:string,id:string) => {
+      const live = getConfig()
+      const ids = await sendText(convo,{...live,voicePolicy:{...live.voicePolicy,enabled:false}},text,undefined,undefined,{diagnosticKey:'a11-'+id})
+      return ids.length ? (ids.every(id=>validOnebotMessageId(id)!==null)?'sent':'unknown') : 'unsent'
+    })
+  } catch { /* Optional monitoring never blocks conversation. */ }
+  finally { a11Checking = false }
+}
+const a11Cancelled = new WeakSet<object>()
+
+const base20='file:///E:/AI/DaFeiYuRuntime/A20/'
+const pending20=new Map<string,{url?:string,video?:any,until:number}>()
+const reading20=new WeakMap<object,any>()
+function remember20(convo:Convo,cfg:QqOnebotConfig,ev:any,mid:number){
+  if(dryRunSink||!validOnebotMessageId(mid)||!Array.isArray(ev.message))return
+  const key=cfg.selfId+'/'+convo.key+'/'+mid
+  const video=ev.message.find((s:any)=>s.type==='video')
+  const text=ev.message.filter((s:any)=>s.type==='text').map((s:any)=>s.data?.text).join(' ')
+  const url=text.match(/https:\/\/[^\s<>"'，。！？、）】]+/i)?.[0]
+  if(!video&&!url)return
+  for(const [k,v] of pending20)if(v.until<Date.now())pending20.delete(k)
+  if(pending20.size>=128)pending20.delete(pending20.keys().next().value!)
+  pending20.set(key,{video,url,until:Date.now()+180000})
+}
+async function prepare20(convo:Convo,cfg:QqOnebotConfig,lines:IncomingLine[],prompt:BuiltQqPrompt,role:TurnPrivilegeRole){
+  if(dryRunSink||!identityOk||stopped||!cfg.enable||cfg.quietAll||cfg.allowWrite===false||mutedConvos.has(convo.key))return
+  if(convo.type==='group'?(!cfg.whitelistGroups.includes(convo.id)||cfg.observeGroups.includes(convo.id)):!isOwnerPrivate(convo,cfg))return
+  const line=lines.at(-1)
+  if(!line)return
+  const item=pending20.get(cfg.selfId+'/'+convo.key+'/'+line.messageId)
+  if(!item||item.until<Date.now())return
+  let evidence:any={kind:'missing'}
+  try{
+    if(item.video)evidence=await describeVideoSeg(item.video,cfg)??evidence
+    else if(item.url&&!checkToolPermission('web_fetch',convo,cfg,role,{url:item.url}))evidence=await (await import(base20+'reader.mjs')).readLink(cfg.selfId+'/'+cfg.ownerId+'/'+convo.key,item.url)
+  }catch{logExchange({event:'reading-unavailable',convo:convo.key})}
+  const mod=await import(base20+'experience.mjs')
+  const ctx=mod.context(evidence)
+  prompt.messages.push({role:'user',content:ctx})
+  reading20.set(prompt,{accept:(s:string)=>mod.accept(evidence,s),finish:(receipt:any)=>mod.record(scope15(convo,cfg),line.messageId,evidence,receipt)})
+}
+async function request20(key:string,body?:any){
+  const token=(process.env.AIRI_TASKS_TOKEN||readFileSync(process.env.AIRI_TASKS_TOKEN_FILE||'C:/tmp/airi-qq-brain/a1-tasks.token','utf8')).trim()
+  if(token.length<32)throw Error('offline')
+  const res=await fetch('http://127.0.0.1:18810/tasks/collab/'+key,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},redirect:'error',body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(3000)})
+  if(!res.ok)return {ok:false,status:res.status}
+  return res.json()
+}
+
+const interests15 = new WeakMap<Convo,any>()
+const path15 = 'file:///E:/AI/DaFeiYuRuntime/A15/interest.mjs'
+function scope15(convo:Convo,cfg:QqOnebotConfig) {
+  return {type:convo.type,id:convo.id,selfId:cfg.selfId,ownerId:cfg.ownerId}
+}
+function eligible15(convo:Convo,cfg:QqOnebotConfig) {
+  return !dryRunSink && identityOk && !stopped && !!cfg.enable && !!cfg.proactive?.enabled && cfg.allowWrite!==false &&
+    !mutedConvos.has(convo.key) && convos.get(convo.key)===convo &&
+    (convo.type==='group' ? cfg.whitelistGroups.includes(convo.id)&&!cfg.observeGroups.includes(convo.id) :
+      cfg.proactive.privateEnabled && isOwnerPrivate(convo,cfg))
+}
+async function hear15(convo:Convo,cfg:QqOnebotConfig,user:number,mid:number,text:string,quote:number,ts:number) {
+  if(!eligible15(convo,cfg))return
+  try{
+    const mod=await import(path15)
+    const live=getConfig()
+    if(eligible15(convo,live)&&live.selfId===cfg.selfId&&live.ownerId===cfg.ownerId)
+      mod.hear(scope15(convo,live),{user,mid,text,quote,ts})
+  }catch{logExchange({event:'interest-read-failed'})}
+}
+async function start15(convo:Convo,cfg:QqOnebotConfig,anchor:unknown) {
+  if(!eligible15(convo,cfg))return false
+  try{
+    const mod=await import(path15)
+    const pick=mod.choose(scope15(convo,cfg))
+    if(pick?.hold)return false
+    const ready=()=>{
+      const live=getConfig()
+      if(!eligible15(convo,live)||live.selfId!==cfg.selfId||live.ownerId!==cfg.ownerId||live.quietAll||
+        isUnsolicitedNightQuiet(live)||!rateOk(live)||convo.buffer.length||convo.timer||convo.context.at(-1)!==anchor)return false
+      const busy='C:/tmp/airi-qq-context/desktop-busy.json'
+      if(existsSync(busy)){
+        const status=JSON.parse(readFileSync(busy,'utf8'))
+        if(status?.busy&&!(Number(status.untilTs)<=Date.now()))return false
+      }
+      return true
+    }
+    if(!ready())return false
+    if(pick){
+      const hint=(await import(base20+'experience.mjs')).opinion(scope15(convo,cfg),pick.prompt)
+      interests15.set(convo,{...pick,prompt:pick.prompt+hint,ready})
+    }
+    return true
+  }catch{return false}
+}
+
 async function proactiveTick(): Promise<void> {
   const cfg = getConfig()
   if (!identityOk) return
   if (!cfg.enable || cfg.quietAll) return
+  void a7Check()
+  void a11Check()
+  if(!dryRunSink&&!stopped&&cfg.allowWrite!==false)void import(base20+'experience.mjs').then(m=>m.reviewJobs({type:'private',id:cfg.ownerId,ownerId:cfg.ownerId,selfId:cfg.selfId},request20)).catch(()=>{})
   // Messages from the lead skip unsolicited chatter windows when enabled and not globally quieted.
   try {
     const engineerUnread = readEngineerUnread()
@@ -3488,7 +3679,6 @@ async function proactiveTick(): Promise<void> {
     }
   }
   catch (error) { logExchange({ event: 'proactive-selftest-failed', error: String(error).slice(0, 140) }) }
-  observeTick(cfg)
   proactiveEventsTick(cfg)
   if (!cfg.proactive?.enabled) return
   if (isUnsolicitedNightQuiet(cfg)) return
@@ -3565,6 +3755,12 @@ interface ActiveGroupReply {
   seen: Set<ContextLine>
   selfId: number
   stopped?: string
+  delivered: string[]
+}
+
+function noteSocialDelivery(convo: Convo, text: string) {
+  const reply = activeGroupReply.getStore()
+  if (!dryRunSink && reply?.convo === convo) reply.delivered.push(text)
 }
 
 // A manual send or reminder can run while a model draft for the same group is pending.
@@ -3579,6 +3775,66 @@ function validOnebotMessageId(value: unknown): number | null {
   return id === 0 ? null : id
 }
 
+// P6: a follow-up is a fresh observation, never a retry of a send or tool call.
+const reviewedFollowups = new WeakSet<IncomingLine>()
+function revisitContinuation(convo: Convo, lines: IncomingLine[]) {
+  const active = activeGroupReply.getStore()
+  if (!active || active.convo !== convo || active.stopped !== 'speaker-continued'
+    || !['chat', 'banter'].includes(active.turn.mode) || lines.some(l => reviewedFollowups.has(l))) return
+  const target = active.turn.target
+  const updates = convo.context.filter(l => !active.seen.has(l))
+  if (!target.userId || !target.messageId || updates.length < 1 || updates.length > 3) return
+  const extra = convo.unread.slice(-updates.length)
+  const next = extra.at(-1)
+  const ids = new Set(lines.map(l=>l.messageId))
+  if (!next || extra.length !== updates.length) return
+  for (const [i,line] of extra.entries()) {
+    if (!Number.isSafeInteger(line.messageId) || !line.messageId || ids.has(line.messageId)
+      || line.userId !== target.userId || updates[i].userId !== target.userId || updates[i].messageId !== line.messageId
+      || line.triggers?.atOthers?.length || line.triggers?.atBot || line.triggers?.quotedSelf
+      || line.triggers?.nameHit || line.triggers?.poke || line.pendingMedia || reviewedFollowups.has(line)
+      || /^\s*(?:@|\/|话说|换个话题|说点别的|对了[，, ]|不聊这个|另外问下)/.test(line.text)
+      || planGroupTurn([line],false,Date.now(),false,convo.context).skip) return
+    ids.add(line.messageId)
+  }
+  const extended = [...lines.slice(extra.length-30), ...extra]
+  const planned = planGroupTurn(extended, false, Date.now(), false, convo.context)
+  if (planned.skip || planned.target.messageId !== next.messageId) return
+  const {selfId,ownerId} = getConfig()
+  setTimeout(() => {
+    const cfg = getConfig()
+    const now = Date.now()
+    if (stopped || !identityOk || !cfg.enable || cfg.allowWrite === false || cfg.quietAll || !cfg.observe?.enabled
+      || cfg.selfId !== selfId || cfg.ownerId !== ownerId || isUnsolicitedNightQuiet(cfg)
+      || mutedConvos.has(convo.key) || !cfg.whitelistGroups.includes(convo.id) || cfg.observeGroups.includes(convo.id)
+      || convos.get(convo.key) !== convo || convo.processing || convo.timer || convo.buffer.length
+      || updates.some((u,i)=>convo.context.at(i-updates.length)!==u)
+      || extra.some((l,i)=>convo.unread.at(i-extra.length)!==l || reviewedFollowups.has(l))
+      || now - extra[0].ts > 12000 || now - next.ts < -1000 || !rateOk(cfg)) return
+    const st = proState(convo.key, cfg)
+    if (st.observeCount >= cfg.observe.perHourCap || st.lastObserverMsgTs >= extra[0].ts) return
+    st.observeCount++
+    st.lastObserverTs = now
+    st.lastObserverMsgTs = next.ts
+    for (const line of extra) reviewedFollowups.add(line)
+    convo.wakeDirected = false
+    convo.wakeTriggers = { ...next.triggers }
+    convo.buffer.push(...extended)
+    logExchange({ event: 'observe-continuation', convo: convo.key, count:extra.length, waitMs:now-next.ts })
+    void processBatch(convo, false, true)
+  }, Math.max(150,950-(Date.now()-next.ts)))
+}
+
+function groupVoiceHint(text: string, mode: string, relaxed: boolean) {
+  if (!relaxed || !['direct', 'chat', 'banter'].includes(mode)) return ''
+  const cue = /夸|真聪明|厉害|好棒|可爱/.test(text) && mode === 'direct'
+    ? '确实在夸你时，可以大方认领，得意半拍就收。'
+    : /又|再也不|最后一|绝对不|真香/.test(text)
+      ? '有前后反差就抓那个细节，轻轻拆台。没有证据别编旧账。'
+      : '可以有自己的偏好，顺着玩或俏皮地反驳。被戳穿时偶尔嘴硬一下。'
+  return '【群聊口吻】' + cue + ' 像熟人随口接一句，让对方听得出你在接哪一点。别复述后加评价，别挖苦人的外貌、处境或能力。没有好角度就留白。文字已经够了就收，有贴切的得意、心虚或偷笑表情也可以让图替你说。'
+}
+
 function staleGroupReply(convo: Convo, draft = '') {
   const reply = activeGroupReply.getStore()
   if (!reply || reply.convo !== convo) return false
@@ -3586,12 +3842,13 @@ function staleGroupReply(convo: Convo, draft = '') {
   const updates = convo.context.filter(line => !reply.seen.has(line) && line.userId !== reply.selfId)
   const reason = mutedConvos.has(convo.key) ? 'muted' : groupSendBlock(reply.turn, updates, draft, Date.now())
   if (!reason) return false
+  a11Cancelled.add(reply.turn)
   reply.stopped = reason
   logExchange({ event: 'group-send-cancelled', convo: convo.key, reason, mode: reply.turn.mode, updates: updates.length })
   return true
 }
 
-async function sendText(convo: Convo, cfg: QqOnebotConfig, textOrBubbles: string | string[], replyToMessageId?: string, atUserId?: string, opts?: { longform?: boolean, stickerContext?: string }): Promise<number[]> {
+async function sendText(convo: Convo, cfg: QqOnebotConfig, textOrBubbles: string | string[], replyToMessageId?: string, atUserId?: string, opts?: { diagnosticKey?: string, longform?: boolean, onStickerSent?: () => void }): Promise<number[]> {
   const rawItems = Array.isArray(textOrBubbles) ? textOrBubbles : [textOrBubbles]
   const cleanedItems: string[] = []
   const inlineStickers: InlineStickerTag[] = []
@@ -3657,7 +3914,11 @@ async function sendText(convo: Convo, cfg: QqOnebotConfig, textOrBubbles: string
   }
 
   const maxBubbleChars = opts?.longform ? 1200 : 280
-  const allBubbles = cleanedItems.flatMap(item => splitBubbles(item, maxBubbleChars)).filter(Boolean)
+  const current = activeGroupReply.getStore()
+  const items = current?.convo === convo && !opts?.longform && cleanedItems.length === 1 && !looksLikeWorkTalk(cleanedItems[0])
+    ? socialBubbles(cleanedItems[0], current.turn)
+    : cleanedItems
+  const allBubbles = items.flatMap(item => splitBubbles(item, maxBubbleChars)).filter(Boolean)
   if (!allBubbles.length && !inlineStickers.length) return []
 
   // Dry-run: record the bubbles for the reply self-test, never touch OneBot.
@@ -3733,7 +3994,7 @@ async function sendText(convo: Convo, cfg: QqOnebotConfig, textOrBubbles: string
     let data: { message_id?: number | string }
     let mid: number
     try {
-      data = await sendSegmentsViaGateway(convo, cfg, segments, { origin: 'reply', kind: 'text' })
+      data = await obApi(cfg, action, body)
       const parsedMid = validOnebotMessageId(data?.message_id)
       if (parsedMid === null) throw new Error('send returned no valid message_id')
       mid = parsedMid
@@ -3746,6 +4007,16 @@ async function sendText(convo: Convo, cfg: QqOnebotConfig, textOrBubbles: string
     const contextText = bubble.replace(/\[\[at:([^\]\n]{1,32})\]\]/g, '@$1')
     logExchange({ event: 'send', convo: convo.key, action, messageId: data?.message_id, replyToMessageId: rid || null, atUserId: hasAt ? at : null, bubbleIndex: bubbleIdx, totalBubbles: allBubbles.length, preview: contextText.slice(0, 120) })
     // #1/#3：她自己发出去的话必须进历史（QQ 栏右侧/引用反查）和上下文（记得自己说过什么）。
+    noteSocialDelivery(convo, contextText)
+    if (convo.type==='group' && mid && bubbleIdx===0 && typeof relations14!=='undefined') {
+      const cur14=activeGroupReply.getStore()
+      if(cur14 && cur14.convo===convo && !cur14.stopped){
+        const rel=relations14.get(cur14.turn)
+        const who=cur14.turn.target
+        if(rel && (!rid || Number(rid)===who.messageId) && (!hasAt || Number(at)===who.userId)
+          && !inlineSegs.some(seg=>seg.type==='at' && Number(seg.qq)!==who.userId))rel.receipt=mid
+      }
+    }
     rememberSelfLine(convo, cfg, contextText, { messageId: mid || undefined })
   }
   for (const st of inlineStickers) {
@@ -3759,7 +4030,10 @@ async function sendText(convo: Convo, cfg: QqOnebotConfig, textOrBubbles: string
     if (staleGroupReply(convo)) break
     try {
       const sent = await sendSticker(convo, cfg, st.hint, ids.length === 0 ? replyToMessageId : undefined, st.stickerId, { resilient: true })
-      if (sent?.messageId) ids.push(sent.messageId)
+      if (sent?.messageId) {
+        ids.push(sent.messageId)
+        opts?.onStickerSent?.()
+      }
     }
     catch (error) {
       if (error instanceof QqPartialSendError) throw new QqPartialSendError(ids.filter(Boolean), error)
@@ -3835,165 +4109,8 @@ const lastVoiceOpenerByConvo = new Map<string, string>()
 
 // Synthesize speech with the local TTS server and send it as a QQ voice message (record segment).
 // SnowLuma auto-transcodes wav/mp3 -> NT SILK, so we hand it the raw synthesized bytes via base64://.
-const voiceRequestTracker = new VoiceRequestTracker()
-const recitationLedger = new RecitationProgressLedger()
-
-const PURE_MEDIA_TEXT_RE = /^(?:\[(?:图片|视频|动画表情|表情|文件|语音)\]\s*)+$/
-
-function resolveSameConvoMessageText(convo: Convo, rawId: unknown): string | null {
-  const validId = validReplyMessageId(convo, rawId)
-  if (validId == null) return null
-  // Prefer full history entry over convo.context (which truncates lines at 400 chars).
-  const hist = findHistoryByMessageId(validId)
-  const inCtx = convo.context.find(l => Number(l.messageId) === validId)
-  let candidate = ''
-  if (hist && hist.convo === convo.key && String(hist.text ?? '').trim()) {
-    candidate = String(hist.text).trim()
-  }
-  else if (inCtx && String(inCtx.text ?? '').trim()) {
-    candidate = String(inCtx.text).trim()
-  }
-  if (!candidate || PURE_MEDIA_TEXT_RE.test(candidate)) return null
-  return candidate.replace(/^\[语音\]\s*/, '').trim() || null
-}
-
-async function synthesizeReciteSegmentWithRetry(line: string, maxAttempts = 2): Promise<{ buf: Buffer, backend: string, ttsMs: number }> {
-  let lastErr: unknown = null
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const t0 = Date.now()
-      const res = await fetch(`${TTS_URL}/v1/audio/speech`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: line, voice: TTS_VOICE }),
-        signal: AbortSignal.timeout(90000),
-      })
-      if (!res.ok) {
-        const bodyTxt = (await res.text()).slice(0, 200)
-        throw new Error(`TTS HTTP ${res.status}: ${bodyTxt}`)
-      }
-      const buf = Buffer.from(await res.arrayBuffer())
-      if (buf.length < 1000) throw new Error(`TTS returned too few bytes (${buf.length})`)
-      return { buf, backend: res.headers.get('x-tts-backend') ?? '', ttsMs: Date.now() - t0 }
-    }
-    catch (err) {
-      lastErr = err
-      if (attempt < maxAttempts) {
-        logExchange({ event: 'recite-seg-retry', attempt, error: String(err).slice(0, 120) })
-      }
-    }
-  }
-  throw lastErr ?? new Error('recite segment synthesis failed')
-}
-
-async function runRecitationVoice(convo: Convo, cfg: QqOnebotConfig, text: string, replyToMessageId?: string, atUserId?: string): Promise<number | null> {
-  if (!identityOk) throw new Error('identity not verified —refusing to send voice')
-  const reciteClean = sanitizeQqSpeechText(headlessDataDir(), text, 2000)
-  if (!reciteClean) return null
-  // Synthesis segment count (up to 15 x 160 = 2400 chars) is decoupled from QQ voice bubble count.
-  const { segments, truncated, totalChars, coverageOk } = splitRecitationSegments(reciteClean, { maxSegmentChars: 160, maxTotalChars: 2000, maxSegments: 15 })
-  if (!segments.length) return null
-  const action = convo.type === 'group' ? 'send_group_msg' : 'send_private_msg'
-  const sourceTextDigest = createHash('sha1').update(reciteClean).digest('hex').slice(0, 16)
-  // Distinct per-request recitationId so owners can legitimately re-recite the same poem later.
-  const recitationId = `${convo.key}:req_${randomUUID().slice(0, 8)}:${sourceTextDigest.slice(0, 8)}`
-
-  // Synthesize all segments (with 2-attempt retry per segment), then stitch into 1 clean QQ voice bar when possible.
-  const synthResults: Array<{ buf: Buffer, backend: string, ttsMs: number }> = []
-  let totalTtsMs = 0
-  let lastBackend = ''
-  for (let i = 0; i < segments.length; i++) {
-    const res = await synthesizeReciteSegmentWithRetry(segments[i], 2)
-    synthResults.push(res)
-    totalTtsMs += res.ttsMs
-    lastBackend = res.backend
-  }
-
-  const stitched = synthResults.length > 1 ? concatMonoPcmWavs(synthResults.map(r => r.buf), 180) : synthResults[0].buf
-  if (stitched) {
-    if (!rateOk(cfg)) {
-      logExchange({ event: 'rate-limited', convo: convo.key, dropped: `recite-stitched` })
-      return null
-    }
-    const segs: any[] = []
-    const rid = String(replyToMessageId ?? '').trim()
-    if (/^-?[1-9]\d*$/.test(rid)) segs.push({ type: 'reply', data: { id: rid } })
-    const at = resolveAtTargetId(convo, atUserId ?? '')
-    if (convo.type === 'group' && /^[1-9]\d{4,11}$/.test(at)) segs.push({ type: 'at', data: { qq: at } })
-    segs.push({ type: 'record', data: { file: `base64://${stitched.toString('base64')}` } })
-    try {
-      const data = await sendSegmentsViaGateway(convo, cfg, segs, { origin: 'reply', kind: 'voice' })
-      sendTimestamps.push(Date.now())
-      const messageId = Number(data?.message_id ?? 0)
-      if (!Number.isSafeInteger(messageId) || messageId === 0) {
-        recitationLedger.markUnknown(recitationId, 0)
-        throw new Error(`${action} returned no valid message_id`)
-      }
-      recitationLedger.markSent(recitationId, 0, messageId)
-      lastVoiceSentAt = Date.now()
-      logExchange({ event: 'send-voice', convo: convo.key, action, mode: 'recite', stitched: synthResults.length > 1, recitationId, sourceTextDigest, coverageOk, messageId, bytes: stitched.length, backend: lastBackend, ttsMs: totalTtsMs, bubbleIndex: 0, totalSegments: segments.length, totalChars, truncated, preview: reciteClean.slice(0, 120) })
-      logExchange({ event: 'recitation-done', convo: convo.key, recitationId, sourceTextDigest, coverageOk, stitched: synthResults.length > 1, sentSegments: segments.length, totalSegments: segments.length, completionRatio: 1, totalChars, truncated })
-      rememberSelfLine(convo, cfg, '[语音] ' + reciteClean, { messageId, mediaKind: 'voice' })
-      return messageId
-    }
-    catch (err) {
-      recitationLedger.markUnknown(recitationId, 0)
-      throw err
-    }
-  }
-
-  // Fallback: sequential delivery guarded by RecitationProgressLedger (`unknown` pauses cleanly!).
-  let firstMessageId: number | null = null
-  for (let i = 0; i < segments.length; i++) {
-    const decision = recitationLedger.shouldProceedSegment(recitationId, i)
-    if (decision.action === 'pause_unknown') {
-      throw new Error(`recitation paused on unknown segment ${i} (${recitationId})`)
-    }
-    if (decision.action === 'skip') {
-      if (decision.state?.messageId && firstMessageId == null) firstMessageId = decision.state.messageId
-      continue
-    }
-    if (!rateOk(cfg)) {
-      logExchange({ event: 'rate-limited', convo: convo.key, dropped: `recite-seg-${i}` })
-      break
-    }
-    const line = segments[i]
-    const { buf, backend, ttsMs } = synthResults[i]
-    const segs: any[] = []
-    if (i === 0) {
-      const rid = String(replyToMessageId ?? '').trim()
-      if (/^-?[1-9]\d*$/.test(rid)) segs.push({ type: 'reply', data: { id: rid } })
-      const at = resolveAtTargetId(convo, atUserId ?? '')
-      if (convo.type === 'group' && /^[1-9]\d{4,11}$/.test(at)) segs.push({ type: 'at', data: { qq: at } })
-    }
-    segs.push({ type: 'record', data: { file: `base64://${buf.toString('base64')}` } })
-    try {
-      const data = await sendSegmentsViaGateway(convo, cfg, segs, { origin: 'reply', kind: 'voice' })
-      sendTimestamps.push(Date.now())
-      const messageId = Number(data?.message_id ?? 0)
-      if (!Number.isSafeInteger(messageId) || messageId === 0) {
-        recitationLedger.markUnknown(recitationId, i)
-        throw new Error(`${action} returned no valid message_id`)
-      }
-      recitationLedger.markSent(recitationId, i, messageId)
-      if (firstMessageId == null) firstMessageId = messageId
-      lastVoiceSentAt = Date.now()
-      logExchange({ event: 'send-voice', convo: convo.key, action, mode: 'recite', messageId, bytes: buf.length, backend, ttsMs, bubbleIndex: i, totalSegments: segments.length, totalChars, truncated, preview: line.slice(0, 120) })
-      rememberSelfLine(convo, cfg, '[语音] ' + line, { messageId, mediaKind: 'voice' })
-    }
-    catch (err) {
-      recitationLedger.markUnknown(recitationId, i)
-      throw err
-    }
-  }
-  const summary = recitationLedger.getSummary(recitationId, segments.length)
-  logExchange({ event: 'recitation-done', convo: convo.key, recitationId, stitched: false, sentSegments: summary.sentCount, unknownSegments: summary.unknownCount, totalSegments: segments.length, completionRatio: summary.completionRatio, totalChars, truncated })
-  return firstMessageId
-}
-
-// 两阶段发送：日常短语音保留 maxChars=80/200 与分句预缓存；recite 模式走 sendVoiceRecitation。
-async function sendVoice(convo: Convo, cfg: QqOnebotConfig, text: string, replyToMessageId?: string, atUserId?: string, opts?: { mode?: 'casual' | 'recite' }): Promise<number | null> {
-  if (opts?.mode === 'recite') return runRecitationVoice(convo, cfg, text, replyToMessageId, atUserId)
+// 两阶段发送：首段（整句缓存 / 小句 / 开场白）命中缓存就秒发，余段后台合成后逐块发（不带 reply/at）。
+async function sendVoice(convo: Convo, cfg: QqOnebotConfig, text: string, replyToMessageId?: string, atUserId?: string): Promise<number | null> {
   const spoken = sanitizeQqSpeechText(headlessDataDir(), text, 200)
   if (!spoken) return null
   if (!identityOk) throw new Error('identity not verified —refusing to send voice')
@@ -4041,20 +4158,30 @@ async function sendVoice(convo: Convo, cfg: QqOnebotConfig, text: string, replyT
       }
       segments.push({ type: 'record', data: { file: `base64://${buf.toString('base64')}` } })
       const body = convo.type === 'group' ? { group_id: convo.id, message: segments } : { user_id: convo.id, message: segments }
-      const data = await sendSegmentsViaGateway(convo, cfg, segments, { origin: 'reply', kind: 'voice' })
-      sendTimestamps.push(Date.now())
-      // One voice line, both ends: what she says on QQ is heard on the desktop too.
-      if (cfg.desktopVoiceSync) void playWavOnDesktop(buf, index === 0 ? 'qq-voice-mirror' : `qq-voice-mirror-${index}`)
-      const messageId = Number(data?.message_id ?? 0)
-      // OneBot must return a real message id before this counts as delivered. A
-      // successful HTTP response without an id is not proof that QQ accepted it.
-      if (!Number.isSafeInteger(messageId) || messageId === 0)
-        throw new Error(`${action} returned no valid message_id`)
-      // 自动语音的节流基准：手动发的语音也算「刚说过话」；多气泡时首条发出后即成立。
-      lastVoiceSentAt = Date.now()
-      logExchange({ event: 'send-voice', convo: convo.key, action, messageId, bytes: buf.length, backend: lastSynthBackend, ttsMs: lastSynthMs, bubbleIndex: index, firstSource: plan.firstSource, preview: line.slice(0, 120) })
-      rememberSelfLine(convo, cfg, '[语音] ' + line, { messageId, mediaKind: 'voice' })
-      return messageId
+      let confirmedMessageId: number | null = null
+      try {
+        const data = await obApi(cfg, action, body)
+        sendTimestamps.push(Date.now())
+        // One voice line, both ends: what she says on QQ is heard on the desktop too.
+        if (cfg.desktopVoiceSync) void playWavOnDesktop(buf, index === 0 ? 'qq-voice-mirror' : `qq-voice-mirror-${index}`)
+        const messageId = Number(data?.message_id ?? 0)
+        // OneBot must return a real message id before this counts as delivered. A
+        // successful HTTP response without an id is not proof that QQ accepted it.
+        if (!Number.isSafeInteger(messageId) || messageId === 0)
+          throw new Error(`${action} returned no valid message_id`)
+        confirmedMessageId = messageId
+        // 自动语音的节流基准：手动发的语音也算「刚说过话」；多气泡时首条发出后即成立。
+        lastVoiceSentAt = Date.now()
+        logExchange({ event: 'send-voice', convo: convo.key, action, messageId, bytes: buf.length, backend: lastSynthBackend, ttsMs: lastSynthMs, bubbleIndex: index, firstSource: plan.firstSource, preview: line.slice(0, 120) })
+        rememberSelfLine(convo, cfg, '[语音] ' + line, { messageId })
+        return messageId
+      }
+      catch (error) {
+        // A OneBot rejection with an explicit failed retcode is safe to fall back
+        // from. A lost response or an unconfirmed receipt may already be delivered.
+        if (error instanceof Error && error.message.startsWith(`${action} failed retcode=`)) throw error
+        throw new QqPartialSendError(confirmedMessageId === null ? [] : [confirmedMessageId], error)
+      }
     },
   })
   if (result.sent > 0 && plan.opener) lastVoiceOpenerByConvo.set(convo.key, plan.opener)
@@ -4069,7 +4196,7 @@ let lastVoiceSentAt = 0
 /** 只有语音策略自检会打开它：dry-run 里也允许走转语音分支（别的 dry-run 断言不受影响）。 */
 let autoVoiceInDryRun = false
 
-/** 自动语音判定：命中返回「已发/已记录」的消息 id 列表，未命中返回 null 让调用方照常发文本。 */
+/** 自动语音命中返回已确认的消息 ID；发送结果不明时抛错，阻止调用方用文字重复投递。 */
 async function tryAutoVoice(convo: Convo, cfg: QqOnebotConfig, text: string): Promise<number[] | null> {
   const policy = cfg.voicePolicy ?? DEFAULT_CONFIG.voicePolicy
   if (!policy || !policy.enabled) return null
@@ -4089,7 +4216,7 @@ async function tryAutoVoice(convo: Convo, cfg: QqOnebotConfig, text: string): Pr
   if (dryRunSink) {
     lastVoiceSentAt = Date.now()
     dryRunSink.push('[语音] ' + spoken.slice(0, 200))
-    rememberSelfLine(convo, cfg, '[语音] ' + spoken.slice(0, 200), { mediaKind: 'voice' })
+    rememberSelfLine(convo, cfg, '[语音] ' + spoken.slice(0, 200))
     logExchange({ event: 'voice-auto', convo: convo.key, chance, chars: spoken.length, dryRun: true })
     return [900001]
   }
@@ -4101,6 +4228,7 @@ async function tryAutoVoice(convo: Convo, cfg: QqOnebotConfig, text: string): Pr
     }
   }
   catch (error) {
+    if (error instanceof QqPartialSendError) throw error
     logExchange({ event: 'voice-auto-failed', convo: convo.key, chance, chars: spoken.length, error: String(error).slice(0, 160) })
   }
   // TTS/OneBot 挂了就退回文字，别让这条消息消失。
@@ -4111,18 +4239,7 @@ async function tryAutoVoice(convo: Convo, cfg: QqOnebotConfig, text: string): Pr
 // QQ 收藏表情 —— 她自己的表情库（68 张里 16 张带备注，其余靠看图慢慢学会）。
 // 发送方式与退役桥接一致：下载表情 -> image -> base64://（SnowLuma 负责转码）。
 // ---------------------------------------------------------------------------
-interface StickerEntry {
-  id: string
-  md5: string
-  url: string
-  desc: string
-  uses: number
-  at: number
-  localPath?: string
-  origin?: StickerOrigin
-  protected?: boolean
-  usagePolicy?: StickerUsagePolicy
-}
+interface StickerEntry { id: string, md5: string, url: string, desc: string, uses: number, at: number, localPath?: string }
 
 const STICKER_FILE = 'C:\\tmp\\airi-qq-context\\stickers.json'
 const LOCAL_STICKER_FILE = 'C:\\tmp\\airi-qq-context\\local-stickers.json'
@@ -4163,24 +4280,15 @@ function loadStickerStoreFrom(path: string): StickerEntry[] {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'))
     if (!Array.isArray(raw)) return []
-    return raw.filter((e: any) => e && e.id && (e.url || e.localPath)).map((e: any) => {
-      const originRaw = String(e.origin ?? '').trim()
-      const origin: StickerOrigin | undefined = (originRaw === 'curated' || originRaw === 'migrated' || originRaw === 'manual' || originRaw === 'auto') ? originRaw : undefined
-      const policyRaw = String(e.usagePolicy ?? '').trim()
-      const usagePolicy: StickerUsagePolicy | undefined = (policyRaw === 'usable' || policyRaw === 'understand-only' || policyRaw === 'blocked') ? policyRaw : undefined
-      return {
-        id: String(e.id),
-        md5: String(e.md5 ?? ''),
-        url: String(e.url ?? ''),
-        desc: String(e.desc ?? '').replace(/\s+/g, ' ').trim().slice(0, 60),
-        uses: Number(e.uses) || 0,
-        at: Number(e.at) || 0,
-        ...(e.localPath ? { localPath: String(e.localPath) } : {}),
-        ...(origin ? { origin } : {}),
-        ...(typeof e.protected === 'boolean' ? { protected: e.protected } : {}),
-        ...(usagePolicy ? { usagePolicy } : {}),
-      }
-    })
+    return raw.filter((e: any) => e && e.id && (e.url || e.localPath)).map((e: any) => ({
+      id: String(e.id),
+      md5: String(e.md5 ?? ''),
+      url: String(e.url ?? ''),
+      desc: String(e.desc ?? '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      uses: Number(e.uses) || 0,
+      at: Number(e.at) || 0,
+      ...(e.localPath ? { localPath: String(e.localPath) } : {}),
+    }))
   }
   catch { return [] }
 }
@@ -4190,12 +4298,7 @@ function loadStickerStore(): StickerEntry[] {
 }
 
 function saveStickerStore(list: StickerEntry[], filePath = STICKER_FILE) {
-  try {
-    mkdirSync('C:\\tmp\\airi-qq-context', { recursive: true })
-    const tmp = `${filePath}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(list, null, 1), 'utf8')
-    renameSync(tmp, filePath)
-  }
+  try { mkdirSync('C:\\tmp\\airi-qq-context', { recursive: true }); writeFileSync(filePath, JSON.stringify(list, null, 1), 'utf8') }
   catch (error) { log('sticker store save failed:', String(error)) }
 }
 
@@ -4209,7 +4312,6 @@ function getAllSafeStickers(): StickerEntry[] {
   for (const e of [...stickerEntries, ...localStickerEntries]) {
     const brokenUntil = stickerBrokenUntil.get(e.id) ?? 0
     if (brokenUntil > now) continue
-    if (e.usagePolicy === 'understand-only' || e.usagePolicy === 'blocked') continue
     const tail8 = e.id.slice(-8)
     const curatedDesc = curated[e.id] || curated[tail8]
     const view: StickerEntry = curatedDesc ? { ...e, desc: String(curatedDesc).slice(0, 60) } : e
@@ -4256,14 +4358,13 @@ function maybeAutoCollectStickerFromVision(opts: {
       desc: shortDesc,
       uses: 0,
       at: Date.now(),
-      origin: 'auto',
-      protected: false,
-      usagePolicy: 'usable',
     })
-    const trimmed = trimAutoCollectedStickers(localStickerEntries, MAX_LOCAL_STICKERS)
-    localStickerEntries = trimmed.kept
+    if (localStickerEntries.length > MAX_LOCAL_STICKERS) {
+      localStickerEntries.sort((a, b) => (b.uses - a.uses) || (b.at - a.at))
+      localStickerEntries.length = MAX_LOCAL_STICKERS
+    }
     saveStickerStore(localStickerEntries, LOCAL_STICKER_FILE)
-    logExchange({ event: 'sticker-collected', source: 'auto-local', id: id.slice(-10), bytes: opts.buf.length, desc: shortDesc, autoEvicted: trimmed.evictedCount })
+    logExchange({ event: 'sticker-collected', source: 'auto-local', id: id.slice(-10), bytes: opts.buf.length, desc: shortDesc })
   }
   catch { /* auto-collection is best-effort */ }
 }
@@ -4512,7 +4613,7 @@ async function sendImage(convo: Convo, cfg: QqOnebotConfig, src: { path?: string
     const action = convo.type === 'group' ? 'send_group_msg' : 'send_private_msg'
     const body = convo.type === 'group' ? { group_id: convo.id, message: msg } : { user_id: convo.id, message: msg }
     if (staleGroupReply(convo)) return false
-    const data = await sendSegmentsViaGateway(convo, cfg, msg, { origin: 'tool', kind: 'text' })
+    const data = await obApi(cfg, action, body)
     logExchange({ event: 'send-image', convo: convo.key, bytes: buf.length, messageId: data?.message_id })
     rememberSelfLine(convo, cfg, '[图片]', { messageId: Number(data?.message_id) || undefined })
     return Boolean(data?.message_id)
@@ -4524,6 +4625,12 @@ async function sendImage(convo: Convo, cfg: QqOnebotConfig, src: { path?: string
 }
 
 async function sendSticker(convo: Convo, cfg: QqOnebotConfig, hint: string, replyToMessageId?: string | number, stickerId?: string, opts?: { resilient?: boolean }): Promise<{ id: string, desc: string, messageId?: number } | null> {
+  const reply = activeGroupReply.getStore()
+  if (reply?.convo === convo && restrained(reply.turn)) return null
+  const fishPlan = fishStickerPlan(convo)
+  if (fishPlan && (fishPlan.plain || fishPlan.attempted || !identityOk || !rateOk(cfg)
+    || isUnsolicitedNightQuiet(cfg) && activeGroupReply.getStore()?.turn.mode !== 'direct'
+    || Date.now() - (convo.lastStickerSentAt || 0) < 90000)) return null
   await refreshStickers(cfg)
   const blocked = loadStickerBlockIds()
   const list = getAllSafeStickers()
@@ -4557,11 +4664,15 @@ async function sendSticker(convo: Convo, cfg: QqOnebotConfig, hint: string, repl
   segs.push({ type: 'image', data: { file: `base64://${buf.toString('base64')}` } })
   const action = convo.type === 'group' ? 'send_group_msg' : 'send_private_msg'
   const body = convo.type === 'group' ? { group_id: convo.id, message: segs } : { user_id: convo.id, message: segs }
+  if (fishPlan) {
+    if (fishPlan.attempted || !identityOk || !rateOk(cfg) || Date.now() - (convo.lastStickerSentAt || 0) < 90000) return null
+    fishPlan.attempted = true
+  }
   if (staleGroupReply(convo)) return null
   let data: any
   let messageId: number | null = null
   try {
-    data = await sendSegmentsViaGateway(convo, cfg, segs, { origin: 'reply', kind: 'sticker' })
+    data = await obApi(cfg, action, body)
     messageId = validOnebotMessageId(data?.message_id)
     if (messageId === null) throw new QqPartialSendError([], new Error('sticker send returned no valid message_id'))
   }
@@ -4575,9 +4686,11 @@ async function sendSticker(convo: Convo, cfg: QqOnebotConfig, hint: string, repl
     }
     throw new QqPartialSendError([], err)
   }
+  if (fishPlan) fishPlan.sent = true
   stickerFailCounts.delete(entry.id)
   const sentNow = Date.now()
   sendTimestamps.push(sentNow)
+  noteSocialDelivery(convo, entry.desc)
   convo.lastStickerSentAt = sentNow
   convo.stickerCooldowns.set(entry.id, sentNow)
   // Persist usage stats on the underlying store object (since `entry` may be a curated view copy).
@@ -4609,7 +4722,7 @@ function stickerPromptBlock(): string {
       .sort((a, b) => a.id.slice(-8).localeCompare(b.id.slice(-8)))
       .map(e => `${e.id.slice(-8)}:${e.desc}`)
       .join(' | ')
-    return `【可用表情包精标目录（先看清「画面：适用时机」，**只有真正贴合当前语境/情绪时**才在句尾带一张精确的 [[sticker:8位ID]]；拿不准或没有合适的一律不发，严禁硬凑或编造 ID；若某图冷却中/不可用系统会直接跳过）】\n${entries}`
+    return `【可用表情包精标目录（先看清「画面：适用时机」，当一张图就能表达态度时可以单发，也可以在文字后接一张精确的 [[sticker:8位ID]]；拿不准或没有合适的一律不发，严禁硬凑或编造 ID；若某图冷却中/不可用系统会直接跳过）】\n${entries}`
   }
   const safePool = getAllSafeStickers().slice(0, 24)
   if (!safePool.length) return ''
@@ -5370,12 +5483,13 @@ const TRACK1_RULES = [
   '3) 即使发言人是主人（主人发言=true）：如果 `主人刚才正在@其他人=true`（主人刚在上一两分钟里 @ 过别人）而本条没 @ 她或句首喊她名字，说明主人还在继续嘱咐那个人 → reply=false！只有当主人在明确向她发问、接她上一句话继续聊、或需要她回答/帮忙时才 reply=true；不要主人每说一句就跟一句！',
   '4) 群友抛出开放性求助/技术疑问（“有人知道…吗/怎么选/为什么/救命”）或者明显提到了她正在聊的同一件事，且她真能答到点上 → reply=true。',
   '5) 顺嘴能接出好笑/机灵神补刀的热闹群聊 → 可以 reply=true（urgency=0）；如果是两个熟人私聊式斗嘴、半截无头绪的感叹、纯刷屏/表情包、“+1/6/草/？”或硬接会显得尴尬 → reply=false！宁可安静潜水，也别强行接话。',
-  '先看最后几条是否还在同一话题。问题已有答案、在转述别人的对话、同一个梗已有人接过、或只是顺带提到她，默认沉默。有一个具体的新切入点才接，理由里写清接哪一句。明确叫她时正常回应。',
-  '输出：{"reply":true|false,"reason":"不超过30字的中文理由","urgency":0|1|2}',
+  '先看最后几条是否还在同一话题。问题已有答案、在转述别人的对话、只能重复别人接过的梗、或只是顺带提到她，默认沉默。有一个具体的新切入点才接，理由里写清接哪一句。明确叫她时正常回应。',
+  '结合前文判断场合。若在透露伤痛、讨论健康风险、猜测真人隐私或性取向、谈露骨内容或明确拒绝玩笑，则 restrained=true。即使被点名也保持克制。无关旧话题不算。',
+  '输出：{"reply":true|false,"reason":"不超过30字的中文理由","urgency":0|1|2,"restrained":true|false}',
   'urgency：0=偶发好梗才接，1=值得答一句，2=被叫到/要紧。',
 ].join('\n')
 
-interface Track1Verdict { reply: boolean, reason: string, urgency: number, model: string, ms: number, forced: boolean }
+interface Track1Verdict { restrained?: boolean, reply: boolean, reason: string, urgency: number, model: string, ms: number, forced: boolean }
 
 /** 第 1 轨：快模型只回答一个问题——这条要不要接话。失败时保守沉默（被 @ 的除外）。 */
 async function track1Decide(creds: BrainCreds, cfg: QqOnebotConfig, convo: Convo, batchText: string, batchLines: IncomingLine[] = []): Promise<Track1Verdict> {
@@ -5416,7 +5530,7 @@ async function track1Decide(creds: BrainCreds, cfg: QqOnebotConfig, convo: Convo
     { role: 'user', content: `【最近聊天记录】\n${transcript || '（无）'}\n\n【现在这条】\n${batchText}\n\n【信号】${flags}` },
   ]
   try {
-    const msg = await callModel(creds, cfg, messages, 160, false, { models: [model], credsFallback: true, enableThinking: false, reasoningEffort: 'none' }, TOOLS, 'group_observe')
+    const msg = await callModel(creds, cfg, messages, 160, false, { models: [model], credsFallback: true, enableThinking: false, reasoningEffort: 'none' })
     const parsed = parseModelJson(String(msg?.content ?? ''))
     let reply = parsed?.reply === true
     let reason = String(parsed?.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || (parsed ? 'no-reason' : 'unparsable')
@@ -5441,7 +5555,7 @@ async function track1Decide(creds: BrainCreds, cfg: QqOnebotConfig, convo: Convo
       forced = true
       reason = 'owner-atOthers-suppress:' + reason
     }
-    const verdict: Track1Verdict = { reply, reason, urgency, model, ms: Date.now() - t0, forced }
+    const verdict: Track1Verdict = { restrained: parsed?.restrained === true, reply, reason, urgency, model, ms: Date.now() - t0, forced }
     logExchange({ event: 'track1', convo: convo.key, model, reply, reason, urgency, directed, atOthers, forced, ms: verdict.ms, incoming: batchText.slice(0, 160) })
     return verdict
   }
@@ -5486,29 +5600,14 @@ async function track3Audit(_creds: BrainCreds, _cfg: QqOnebotConfig, convo: Conv
       reason = 'work-talk'
     }
     else {
-      const lastUserId = String(convo.context.slice(-1)[0]?.userId ?? '')
-      if (where === 'qq_send_voice') voiceRequestTracker.recordIfAsk(convo.key, lastUserId, incoming)
-      const quoteMatchesTarget = where !== 'qq_send_voice' || matchesQuotedReciteTarget(incoming, working)
-      const skipRepeatSelf = where === 'qq_send_voice'
-        && quoteMatchesTarget
-        && (isExplicitVoiceReciteRequest(incoming) || voiceRequestTracker.hasActiveAllowance(convo.key, lastUserId, incoming))
-      const recentSelf = where === 'qq_send_voice'
-        ? filterVoiceHistoryRecords(convo.context.filter(c => isSelfContextLine(c, getConfig().selfId)), 12)
-        : recentSelfLines(convo, 12)
-      const skipParrot = where === 'qq_send_voice' && quoteMatchesTarget && (longform || skipRepeatSelf)
       const sem = auditQqSemanticDraft({
         candidate: working,
         incoming,
-        recentSelf,
+        recentSelf: recentSelfLines(convo, 12),
         quotedScene,
-        skipRepeatSelf,
-        skipParrot,
         tier,
         longform,
       })
-      if (skipRepeatSelf && sem.ok && !isExplicitVoiceReciteRequest(incoming)) {
-        voiceRequestTracker.consumeAllowance(convo.key, lastUserId)
-      }
       if (!sem.ok && sem.fixedText) {
         working = sem.fixedText
         pass = false
@@ -5537,15 +5636,6 @@ async function track3Audit(_creds: BrainCreds, _cfg: QqOnebotConfig, convo: Conv
             reason = `humanlike:${toneWhy}`
           }
           logExchange({ event: 'humanlike-audit', convo: convo.key, where, mode: 'semantic-deterministic', why: toneWhy, fixedTo: rewrite.slice(0, 120), ms: Date.now() - t0 })
-        }
-        const phasePIssues = auditHumanizerRulesQq({
-          draft: rewrite || working,
-          recentSelfReplies: recentSelfLines(convo, 6),
-          tier,
-          longform,
-        })
-        if (phasePIssues.length) {
-          logExchange({ event: 'humanizer-rule', convo: convo.key, where, codes: phasePIssues.map(i => i.code) })
         }
       }
     }
@@ -5577,9 +5667,119 @@ interface BuiltQqPrompt {
   draftRoute: ModelRoute
   speakerName: string
   profile: string
-  callReason?: CallReason
 }
 
+// A13. Select a response style, never a recipient or a tool argument.
+function socialChoice13(turn: GroupTurn | undefined, lines: IncomingLine[]) {
+  if (!turn || turn.mode === 'proactive' || !lines.length) return 'normal'
+  const direct = turn.mode === 'direct'
+  const last = lines[lines.length-1]
+  const raw = last.text.trim()
+  const unquote = (s:string) => s.replace(/^\[引用[^\n]*?\]\s*/u,'').trim()
+  const text = unquote(turn.target.text)
+  const recent = lines.slice(-4)
+  const focus = recent.map(l=>unquote(l.text)).join('\n')
+  const question = /[?？]|谁能|谁知道|请问|求助|咋办|怎么办|怎么弄|能不能|求推荐|请教|帮我|求个|求问|有没有人/
+  if (!direct && (last.triggers?.atOthers?.length || /^@\S+/.test(raw))) return 'hold'
+  if (!direct && !question.test(raw) && !fishSerious.test(raw) && !last.triggers?.atBot && !last.triggers?.quotedSelf) {
+    if (/^(?:好的?|嗯+|哦+|行吧|收到|明白了|谢啦|懂了|知道了|散了|告辞|晚安|哈哈+|确实|[+＋]1|复读)(?:[！!。~～，, ]|好的?|收到|晚安|嗯+)*$/.test(raw)
+      || /(?:就聊到这|明天再聊|回头再聊|明天有空再说|就这么定了|早点睡|先睡了|晚安)[哈啦吧哦啊呀~～！!。 ]*$/.test(raw)
+      || /^(?:好的?|没问题|行)[，, ]*(?:知道了|收到|到时见|到时候见|就这么办)(?:[，, ].{0,25})?$/.test(raw)) return 'hold'
+    const prev = lines.at(-2)
+    if (prev && (prev.triggers?.atOthers?.length || /^@\S+/.test(prev.text)) &&
+      /^(?:行|嗯|好|可以|收到|我这就|等我|马上|没问题)[，,。 !！的呀啊]/.test(raw)) return 'hold'
+  }
+  if (fishSerious.test(text) || fishSerious.test(focus) || /急用|紧急|急着|转账|生病|医院|蓝屏|错误代码|报错|故障|排错|崩了|连不上|失业|分手|不舒服|别调侃|别发表情|认真点|别拿.{0,8}开玩笑/.test(focus)) return 'plain'
+  if (turn.skip || turn.mode==='question' || question.test(text) || text.length>100 || /画面主体|图片内容|画面中|^@|^\[图片\]$/.test(text)) return 'normal'
+  if (!direct && (last.messageId!==turn.target.messageId || !last.userId || /^\[引用/.test(raw))) return 'normal'
+  if (/发.{0,5}语音|发.{0,4}表情包|帮忙|麻烦你|发张图|来一张|给我.{0,6}(看|发|找)/.test(text)) return 'normal'
+  const prior=recent.at(-2)
+  const callback = prior && prior.userId===last.userId && last.ts>=prior.ts && last.ts-prior.ts<=30000
+    && !prior.triggers?.atOthers?.length && !/^\[引用|^@/.test(prior.text)
+    && /没用的.{0,3}肥鱼|肥鱼.{0,4}(笨|菜|没用)/.test(prior.text) && /^(我说|还是|要不)?换/.test(text)
+  const teased = callback || /(?:比|换掉|嫌弃|没用的).{0,4}(?:大?肥鱼|鲸鱼)|(?:大?肥鱼|鲸鱼).{0,8}(?:不如|又菜|输了|被比下去|要被换)|把你换成|换掉你|你又嘴硬|烧不死你/.test(text)
+  if (teased && !/建议|反馈|实测|准确率|响应时间|延迟|费用|修复|改进|对比测试|性能|测评|质量/.test(text)) return 'tease'
+  if (direct) {
+    if (/你又得意|尾巴翘|还嘴硬|夸你|算你赢|被我发现|又在偷笑|你就装|你最厉害/.test(text)) return 'image'
+    return 'normal'
+  }
+  const earlier = recent.slice(0,-1).reverse()
+  const previous = earlier[0]
+  if (previous && previous.userId!==last.userId && previous.text.trim()===text && text.length>=2 && text.length<=12) return 'hold'
+  for (const prev of earlier) {
+    if (/话说|换个话题|不聊这个|^对了|^@/.test(prev.text) || prev.triggers?.atOthers?.length) break
+    if (prev.userId!==last.userId || prev.ts>last.ts || last.ts-prev.ts>60000 || /^\[引用/.test(prev.text)) continue
+    if (/(?:说好|发誓|绝不|绝对|忍住|最后一次|不再|再也不|戒掉|我再|就卸载|不买|不抽|早睡|只玩|就一把|再点.{0,12}就)/.test(prev.text)
+      && /(?:结果|又|真香|下单|付款|手一滑|没忍住|买了|再来|凌晨|抽了|破戒|还是|通宵)/.test(text)
+      && !/^(?:没|不(?:买|抽|玩|点|去|再)|其实没)|没(?:有)?(?:买|抽|下单|再|付款|玩)|忍住了/.test(text)
+      && [/吃|夜宵|外卖|点餐|下单|加餐/,/抽|卡池|出金|保底/,/睡|熬夜|凌晨|通宵|上床|养生/,/买|购物|下单|付款|剁手/,/玩|排位|游戏|一把|开黑/].some(re=>re.test(prev.text)&&re.test(text))) return 'wit'
+  }
+  if (previous?.userId===last.userId && last.ts>=previous.ts && last.ts-previous.ts<30000 &&
+      !/^\[引用|^@|画面主体|图片内容/.test(previous.text) && !previous.triggers?.atOthers?.length &&
+      !/^(?:对了|话说|换个话题|另外|不说这个)/.test(text) &&
+      previous.text.length<=65 && text.length<=26 && /[\u4e00-\u9fff]{2}/.test(previous.text) &&
+      /^(?:得自己|只能|所以|结果|搞得|导致|原来|难怪|于是|这下|还得|看来|居然|终于|还是得|但是|不过|果然)|(?:都不.{1,4}了|都没了|改变生活|白忙了|白干了|前功尽弃|翻车了|破功了|又得重来|算是服了)$/.test(text)) return 'detail'
+  if (/沾沾喜气|我真厉害|快夸我|双金|最欧|天才如我|不愧是我|赢麻了|我就知道|果然是我|笑死我|绷不住了|下饭|瘫成|摆烂了|累瘫了|当场石化|心虚了|装作没看见|大嘘|谁懂啊/.test(text)) return 'image'
+  return 'normal'
+}
+
+function socialVoice13(convo: Convo, turn: GroupTurn | undefined, lines: IncomingLine[], choice:string, relaxed:boolean, pool:boolean, focus:string) {
+  if (!turn || convo.type!=='group') return ''
+  if (turn.mode==='proactive') return groupTurnHint(turn)
+  const normal = groupTurnHint(turn)
+  const recent = lines.slice(-4).map(l=>l.text).join('\n')
+  const memory = fishContext(convo,turn,recent,relaxed && choice!=='plain')
+  const plan = fishTurns.get(turn)
+  if (choice==='plain' || plan?.plain) {
+    if (plan) { plan.plain=true; plan.playful=false }
+    return '【认真回应】只看对方眼下的问题或感受，别玩梗、发图或猜原因。'+(turn.mode==='direct'?'先回应对方明确问的事。':'能帮上忙再接，已有可靠答案就让他们继续。')
+  }
+  if (!relaxed) return normal
+  const voice = groupVoiceHint(focus,turn.mode,relaxed)
+  if (choice==='tease') return '【有人拿你打趣】可以有点小傲气，借对方刚用的比较标准反问半句，或装作毫不在意。只拿自己和这件事开玩笑，别贬低别人、辩解能力或编战绩。真在提意见就认真听。'
+  if (choice==='detail') return '【听完再接】同一个人刚把一句话分开说了。先确认前后有关，再挑一个没被说破的具体后果接半句。对方在抱怨就先体谅，别急着教他怎么做。不相干或没有新意就留白。'
+  if (choice==='wit') return '【接反差】确认两句话确实是同一个人说的。抓之前立的规矩和刚做的事，借一个具体细节补半句，像朋友拆台。别照抄、解释笑点或评价本人。认错人、话题不同或别人已接过同一角度就算了。'
+  if (choice==='image' && pool && turn.started-(convo.lastStickerSentAt||0)>=90000) {
+    return '【用神态接话】看清是谁在得意、嘴硬或犯懒。别人炫耀可以酸一下，自己被夸可以小得意。只有情绪没有问题时，优先只挑一张对得上的目录图，只用目录里给出的完整表情标记，别先发文字。没有合适的图就'+(turn.mode==='direct'?'用一句自然的话接住。':'留白，别硬凑。')
+  }
+  return [normal,voice,memory].filter(Boolean).join('\n')
+}
+const relationPath14='file:///E:/AI/DaFeiYuRuntime/A14/familiar.mjs'
+function allowed14(cfg: QqOnebotConfig, convo:Convo) {
+ return !dryRunSink && identityOk && !stopped && cfg.enable && cfg.allowWrite!==false && !cfg.quietAll &&
+   convo.type==='group' && cfg.whitelistGroups.includes(convo.id) && !cfg.observeGroups.includes(convo.id) &&
+   !mutedConvos.has(convo.key) && convos.get(convo.key)===convo
+}
+async function prepare14(convo:Convo,cfg:QqOnebotConfig,turn:GroupTurn|undefined,lines:IncomingLine[],choice:string) {
+ if (!turn || turn.mode!=='direct' || choice==='plain' || !allowed14(cfg,convo)) return
+ try {
+  const mod=await import(relationPath14)
+  const live=getConfig()
+  if(!allowed14(live,convo)||live.selfId!==cfg.selfId||live.ownerId!==cfg.ownerId)return
+  const r=mod.prepare(live,convo.id,turn,lines)
+  if(r)relations14.set(turn,r)
+ } catch { /* Familiarity must not block a reply. */ }
+}
+function hint14(turn?:GroupTurn) {
+ if(!turn)return ''
+ const plan=fishTurns.get(turn)
+ return plan?.playful && !plan.plain ? relations14.get(turn)?.hint||'' : ''
+}
+async function control14(convo:Convo,cfg:QqOnebotConfig,user:number,mid:number,op:string,ts:number) {
+ try {
+  const mod=await import(relationPath14)
+  const live=getConfig()
+  if(!identityOk || dryRunSink || stopped || !live.enable || live.selfId!==cfg.selfId || live.ownerId!==cfg.ownerId ||
+    !live.whitelistGroups.includes(convo.id) || !Number.isSafeInteger(mid) || !mid || !user || user===live.selfId)return
+  const result=mod.control(live,convo.id,user,op,ts)
+  if(op==='关闭'||op==='清除'){
+    fishExchanges.set(convo,(fishExchanges.get(convo)||[]).filter(e=>e.user!==user))
+    if(fishBeats.get(convo)?.user===user)fishBeats.delete(convo)
+  }
+  if(!allowed14(live,convo)||inQuietHours(live)||!rateOk(live))return
+  await sendText(convo,{...live,voicePolicy:{...live.voicePolicy,enabled:false}},result,String(mid),undefined,{diagnosticKey:'a14-'+live.selfId+'-'+convo.id+'-'+user+'-'+mid})
+ }catch {logExchange({event:'familiar-command-unconfirmed'})}
+}
 async function buildQqBatchPrompt(opts: {
   groupTurn?: GroupTurn
   convo: Convo
@@ -5602,21 +5802,12 @@ async function buildQqBatchPrompt(opts: {
   const memQuery = lines.map(l => `${l.nick} ${l.text}`).join(' ')
   const recalledMems = retrieveMemory(filterMemoryEntriesForConvo(loadMemory(cfg), memoryScope), memQuery, 4)
   const recentAll = excludeCurrentBatchFromRecent(convo.context, lines)
-  const hadHistoryAnchor = Boolean(convo.historyAnchor)
-  const anchorIndexBefore = convo.historyAnchor ? recentAll.indexOf(convo.historyAnchor) : -1
   const { window: recent, anchor: nextAnchor, reset: cacheWindowReset } = selectAnchoredContextWindow(
     recentAll,
     convo.historyAnchor,
     HISTORY_TURNS,
     HISTORY_CACHE_MAX,
   )
-  const cacheResetReason = classifyCacheWindowResetReason({
-    hadAnchor: hadHistoryAnchor,
-    anchorIndex: anchorIndexBefore,
-    totalItems: recentAll.length,
-    maxKeep: HISTORY_CACHE_MAX,
-    reset: cacheWindowReset,
-  })
   convo.historyAnchor = nextAnchor
   const memLines = recalledMems.length ? `\n【相关长期记忆】\n${recalledMems.map(m => `- ${m}`).join('\n')}` : ''
   const traceEntries = recent
@@ -5627,13 +5818,15 @@ async function buildQqBatchPrompt(opts: {
     ? `\n【近期工具查证记录（真实执行事实：被追问有没有查时以此为准，聊天时别复述方括号）】\n${traceEntries.join('\n')}`
     : ''
   const memoryBlock = `【用户画像】${profile || '（还不了解，别编）'}${memLines}${traceBlock}\n【上下文说明】下面按时间顺序附了最近十几到二十余条对话：role=user 是别人发的，每条开头有时间戳与身份标签；role=assistant 就是你自己刚才说过的话——那是你的原话，必须承认，别当成别人说的，也别否认。`
-  const stickerBlock = stickerPromptBlock()
+  const choice13 = !engineer && !proactive && convo.type==='group' ? socialChoice13(opts.groupTurn,lines) : 'normal'
+  const stickerBlock = choice13==='plain' ? '' : opts.groupTurn && restrained(opts.groupTurn) ? '' : stickerPromptBlock()
   const quotableIds = [...recent.filter(r => !isSelfContextLine(r, cfg.selfId)).map(r => r.messageId), ...lines.map(l => l.messageId)].filter(Boolean).slice(-5)
   const defaultQuote = convo.pendingReplyToMessageId
   const quoteHint = (quotableIds.length || convo.type === 'group')
     ? `【精准回复与点名】想指着某条具体消息回复时，传 qq_send_message 的 replyToMessageId（近期可用 [msg:数字]：${quotableIds.join(', ') || '见消息前缀'}）；只能引用本会话真实出现的 id，禁止编造。${defaultQuote ? `本次有人明确冲你说话，省略该参数时会自动引用当前这条 [msg:${defaultQuote}]，通常不需要手填。` : '本批有多条消息，省略该参数就不盲引。'}${convo.type === 'group' ? '群里要正式 @ 某人时传 atUserId（见消息里的 uid 数字或对方名字），或直接在正文里写 [[at:对方QQ号或昵称]]；' : ''}只有确实需要时才用。`
     : ''
-  const styleBlock = convo.type === 'group' ? GROUP_STYLE + (recentSelfBlock(convo) ? `\n\n${recentSelfBlock(convo)}` : '') : ''
+  const socialHint = opts.groupTurn ? convo.social?.hint(opts.groupTurn).split('你刚才有点')[0] : ''
+  const styleBlock = convo.type === 'group' ? groupStyle + (socialHint ? '\n' + socialHint : '') + (recentSelfBlock(convo) ? `\n\n${recentSelfBlock(convo)}` : '') : ''
   const speakerName = turnRole === 'owner'
     ? '主人'
     : (sanitizeNickname(lines[lines.length - 1]?.nick) || '群友')
@@ -5674,92 +5867,8 @@ async function buildQqBatchPrompt(opts: {
   const worldBeforeHistory = (brainCompiled?.topDynamicContextBlock || brainCompiled?.dynamicContextBlock)
     ? `${brainCompiled.topDynamicContextBlock || brainCompiled.dynamicContextBlock}`
     : ''
-  const relationshipScope: RelationshipScope = ownerPriv
-    ? 'owner_private'
-    : (convo.type === 'private' ? 'non_owner_private' : (turnRole === 'owner' ? 'owner_group' : 'familiar_group'))
-  const inferredMood = inferSocialMood(batchText, inQuietHours(cfg))
-  const attentionDecision = evaluateAttentionGate({
-    convoKey: convo.key,
-    relationship: relationshipScope,
-    socialMood: inferredMood,
-    activeChatting: recent.length > 0,
-    awaitingReply: Boolean(convo.pendingReplyToMessageId),
-    directedAtBot: directed,
-    isOwnerSpeaker: turnRole === 'owner',
-    isAiBot: false,
-    lastBotReplyAgoMs: 0,
-    recentIncomingBurst: lines.length,
-    ownerBusyOrSleeping: inQuietHours(cfg),
-    text: batchText,
-    needsTools: turnBudget.tier === 'deep',
-  })
-  const effectiveGateAction = (turnBudget.tier === 'deep' || engineer) ? 'full_think' : attentionDecision.action
-  const promptBudget = computePromptBudgetPlan({
-    action: effectiveGateAction === 'ignore' || effectiveGateAction === 'wait' ? 'simple_reply' : effectiveGateAction,
-    text: batchText,
-    relationship: relationshipScope,
-    isOwnerPrivate: ownerPriv,
-    activeTurns: recent.length,
-  })
-  logExchange({
-    event: 'attention-gate',
-    convo: convo.key,
-    action: attentionDecision.action,
-    reasonCode: attentionDecision.reasonCode,
-    mood: inferredMood,
-    scene: promptBudget.scene,
-    budgetTokens: promptBudget.maxInputTokens,
-    allowActiveSlang: attentionDecision.allowActiveSlang,
-    allowSticker: attentionDecision.allowSticker,
-  })
-
   const slangData = loadOptionalContextJson(cfg, 'slang.json')
-  const slangBlock = formatSlangBlock(
-    matchSlangEntries(slangData, `${batchText}\n${recent.map(r => r.text).join('\n')}`, 6),
-    {
-      maxChars: Math.max(180, promptBudget.maxSlangChars || 420),
-      allowActiveSlang: attentionDecision.allowActiveSlang && turnBudget.tier !== 'deep' && !engineer,
-    },
-  )
-  const styleSamplesData = loadOptionalContextJson(cfg, 'style-samples.json')
-  const styleSampleBlock = formatStyleBlock(
-    matchStyleSamples(styleSamplesData, batchText, {
-      limit: Math.max(1, Math.min(3, promptBudget.maxStyleSamples || 2)),
-      maxChars: 280,
-      isOwnerPrivate: ownerPriv,
-      suppress: engineer || observe || turnBudget.tier === 'deep' || promptBudget.maxStyleSamples === 0,
-    }),
-    280,
-  )
-  const noStickerNote = (!attentionDecision.allowSticker && !engineer)
-    ? '【本轮语境偏严肃/技术：不要发表情包，认真回应即可】'
-    : ''
-  let legacyArchiveBlock = ''
-  if (
-    process.env.AIRI_QQ_LEGACY_ARCHIVE === '1'
-    && promptBudget.allowLegacyArchiveSearch
-    && !engineer
-    && !observe
-  ) {
-    const qTerms = batchText.replace(/[^\u4e00-\u9fa5A-Za-z0-9\s]/g, ' ').trim().slice(0, 32)
-    if (qTerms.length >= 2) {
-      const arc = await searchLegacyMessagesAsync({
-        query: qTerms,
-        scopeKey: convo.key,
-        allowedScopes: [convo.key], // P2-SAFE REV-01: strict current-scope only, NO blanket cross-DM read!
-        limit: 3,
-        maxSnippetChars: 110,
-        timeoutMs: 600,
-      })
-      if (arc.ok && arc.hits.length) {
-        legacyArchiveBlock = formatLegacyArchiveBlock(arc.hits, 360)
-        logExchange({ event: 'legacy-archive-recall', convo: convo.key, hits: arc.hits.length })
-      }
-      else if (arc.ok && arc.skippedBusy) {
-        logExchange({ event: 'legacy-archive-skipped', convo: convo.key, reason: 'busy' })
-      }
-    }
-  }
+  const slangBlock = formatSlangBlock(matchSlangEntries(slangData, `${batchText}\n${recent.map(r => r.text).join('\n')}`, 6))
   const impressionsBlock = convo.type === 'group'
     ? formatGroupImpressionsBlock(
         loadOptionalContextJson(cfg, 'impressions.json'),
@@ -5788,8 +5897,10 @@ async function buildQqBatchPrompt(opts: {
     ],
     dynamicSections: [],
   })
+  if(!engineer && !proactive && convo.type==='group') await prepare14(convo,cfg,opts.groupTurn,lines,choice13)
   const dynamicTurnContext = [
-    opts.groupTurn ? groupTurnHint(opts.groupTurn) : '',
+    socialVoice13(convo,opts.groupTurn,lines,choice13,!!opts.groupTurn && !restrained(opts.groupTurn) && !engineer && !proactive && turnBudget.tier !== "deep",!!stickerBlock,batchText),
+    hint14(opts.groupTurn),
     turnBudget.longform
       ? LONGFORM_MODE_GUIDANCE
       : turnBudget.tier === 'deep'
@@ -5797,10 +5908,7 @@ async function buildQqBatchPrompt(opts: {
         : '',
     worldBeforeHistory,
     memoryBlock,
-    legacyArchiveBlock,
     slangBlock,
-    styleSampleBlock,
-    noStickerNote,
     impressionsBlock,
     quoteHint,
     `${nowLine}（时间一律以这行为准，别猜）。`,
@@ -5830,8 +5938,7 @@ async function buildQqBatchPrompt(opts: {
     }
   })
   const assistantTurns = recent.filter(l => isSelfContextLine(l, cfg.selfId)).length
-  const prefixHash = computeStaticPrefixHash(fullTopSystem)
-  logExchange({ event: 'history-roles', convo: convo.key, turns: recent.length, assistantTurns, cacheReset: cacheWindowReset, resetReason: cacheResetReason, prefixHash, lastSelf: recent.filter(l => isSelfContextLine(l, cfg.selfId)).slice(-1)[0]?.text?.slice(0, 120) ?? null })
+  logExchange({ event: 'history-roles', convo: convo.key, turns: recent.length, assistantTurns, cacheReset: cacheWindowReset, lastSelf: recent.filter(l => isSelfContextLine(l, cfg.selfId)).slice(-1)[0]?.text?.slice(0, 120) ?? null })
   const compiledExamples = Array.isArray(brainCompiled?.exampleMessages) ? brainCompiled.exampleMessages : []
   if (!engineer && !proactive && !observe && assistantTurns === 0 && !compiledExamples.length) {
     const seed = nextGreetingSeed(cfg)
@@ -5843,7 +5950,7 @@ async function buildQqBatchPrompt(opts: {
 
   let currentUserMessage = batchText
   if (engineer) currentUserMessage = ENGINEER_PUSH_RULES
-  else if (proactive) currentUserMessage = proactivePromptFor(convo.type, opts.proactiveEventText)
+  else if (proactive) currentUserMessage = interests15.get(convo)?.prompt ?? proactivePromptFor(convo.type, opts.proactiveEventText) + (opts.proactiveEventText ? '' : ' 只用当前会话里真实聊过的话题，不编造亲身经历、生活进展或已完成的任务。')
   else if (observe) {
     const stream = lines.slice(-30).map(l => formatSpeakerBlock({
       speaker: l.nick,
@@ -5915,7 +6022,7 @@ async function buildQqBatchPrompt(opts: {
     frequencyPenalty: brainCompiled?.sampling?.frequency_penalty ?? turnBudget.frequencyPenalty,
     presencePenalty: brainCompiled?.sampling?.presence_penalty ?? turnBudget.presencePenalty,
   }
-  return { messages, turnBudget, draftModels, draftRoute, speakerName, profile, callReason: resolveDraftCallReason({ round: 0, engineer, proactive, observe }) }
+  return { messages, turnBudget, draftModels, draftRoute, speakerName, profile }
 }
 
 function buildQqToolDeps(): QqToolDeps {
@@ -5938,8 +6045,7 @@ function buildQqToolDeps(): QqToolDeps {
     validReplyMessageId,
     verifyOutgoingClaims,
     sendText,
-    sendVoice: (c, cfg_, s, opts) => sendVoice(c, cfg_, s, undefined, undefined, opts),
-    resolveSameConvoMessageText,
+    sendVoice,
     obApi,
     renderOnebotSegmentText,
     sanitizeNickname,
@@ -5962,7 +6068,6 @@ function buildQqToolDeps(): QqToolDeps {
     readPending,
     readSharedTasks,
     formatSharedTask,
-    listHeadlessTasks: () => listHeadlessTasks(),
     allowGroup,
     manageAiBlacklist,
     convos,
@@ -6018,6 +6123,11 @@ async function runQqToolLoop(opts: {
     explicitVoiceFailed: false,
     batchToolTrace: [],
   }
+  if (convo.type === 'group' && activeGroupReply.getStore()?.convo === convo && staleGroupReply(convo)) {
+    if (!dryRunSink) revisitContinuation(convo,lines)
+    state.silent = true
+    return {ok:false,state}
+  }
   convo.activeToolTrace = state.batchToolTrace
   let usedTools = false
   let fallbackRetried = false
@@ -6032,10 +6142,23 @@ async function runQqToolLoop(opts: {
     if (!textWithoutStickers && inlineMarkerPayload.length) {
       if (!state.replyComplete && !state.deliveryUncertain && !state.sentAny && !state.silent) {
         const quoteId = validReplyMessageId(convo, convo.pendingReplyToMessageId)
-        const ids = await sendText(convo, cfg, inlineMarkerPayload, quoteId == null ? undefined : String(quoteId))
-        state.sentAny = state.sentAny || ids.length > 0
-        state.sentSticker = state.sentSticker || ids.length > 0
-        state.lastSent = `[表情] ${inlineStickers[0].hint}`
+        let ids: number[]
+        try {
+          ids = await sendText(convo, cfg, inlineMarkerPayload, quoteId == null ? undefined : String(quoteId))
+        } catch (error) {
+          if (!(error instanceof QqPartialSendError)) throw error
+          state.deliveryUncertain = true
+          state.replyComplete = true
+          state.sentAny = state.sentAny || error.messageIds.length > 0
+          logExchange({ event: 'send-incomplete', convo: convo.key, delivery: 'unknown', retry_safe: false, message_ids: error.messageIds })
+          return { delivered: false }
+        }
+        if (ids.length) {
+          state.sentAny = state.sentSticker = state.replyComplete = true
+          state.lastSent = '[表情] ' + inlineStickers[0].hint
+        } else if (convo.type === 'group') {
+          state.silent = state.replyComplete = true
+        }
         return { delivered: ids.length > 0 }
       }
       return { delivered: false }
@@ -6071,7 +6194,17 @@ async function runQqToolLoop(opts: {
         : fact.text
       let ids: number[]
       try {
-        ids = await sendText(convo, cfg, payload, quoteId == null ? undefined : String(quoteId), undefined, { longform: turnBudget.longform, stickerContext: batchText })
+        const pick15 = typeof interests15==='undefined' ? undefined : interests15.get(convo)
+        if(read20){
+          const live=getConfig()
+          if(!read20.accept(fact.text)||!identityOk||stopped||!live.enable||live.quietAll||live.allowWrite===false||live.ownerId!==cfg.ownerId||live.selfId!==cfg.selfId||mutedConvos.has(convo.key)||staleGroupReply(convo)||(convo.type==='group'?(!live.whitelistGroups.includes(convo.id)||live.observeGroups.includes(convo.id)):!isOwnerPrivate(convo,live))){state.silent=true;return {delivered:false}}
+          ids=await sendText(convo,{...live,voicePolicy:{...live.voicePolicy,enabled:false}},fact.text,quoteId==null?undefined:String(quoteId))
+          read20.mid=validOnebotMessageId(ids[0])
+        }else if(pick15){
+          if(!pick15.accept(fact.text)||!pick15.ready()||!pick15.reserve(Date.now())){state.silent=true;return {delivered:false}}
+          ids = await sendText(convo,{...cfg,voicePolicy:{...cfg.voicePolicy,enabled:false}},fact.text,undefined,undefined,{diagnosticKey:'a15-'+pick15.token})
+          try{pick15.settle(ids,Date.now())}catch{logExchange({event:'interest-receipt-unknown'})}
+        } else ids = await sendText(convo, cfg, payload, quoteId == null ? undefined : String(quoteId), undefined, { longform: turnBudget.longform, onStickerSent: () => { state.sentSticker = true } })
       }
       catch (error) {
         if (!(error instanceof QqPartialSendError)) throw error
@@ -6083,33 +6216,36 @@ async function runQqToolLoop(opts: {
       if (explicitVoiceRequested && ids.length === 0) state.explicitVoiceFailed = true
       state.sentAny = state.sentAny || ids.length > 0
       state.sentText = state.sentText || ids.length > 0
-      if (inlineMarkerPayload.length && !explicitVoiceRequested && ids.length > 1) state.sentSticker = true
       state.lastSent = fact.text
       return { delivered: ids.length > 0 }
     }
     return { delivered: false }
   }
 
+  const read20=typeof reading20==='undefined'?undefined:reading20.get(prompt)
+  const life15 = read20 ?? (typeof interests15==='undefined' ? undefined : interests15.get(convo))
   const allAllowedTools = toolsForConvo(convo, cfg, turnRole)
   const unlockedToolNames = new Set<string>()
   const forceAllTools = process.env.AIRI_QQ_ALL_TOOLS === '1'
   for (let round = 0; round < 6; round++) {
-    const activeTools = selectActiveQqTools(allAllowedTools, unlockedToolNames, forceAllTools)
+    const activeTools = life15 ? [] : selectActiveQqTools(allAllowedTools, unlockedToolNames, forceAllTools)
     const roundBudget = round > 0
       ? classifyQqTurnDifficulty({ isOwnerPrivate: isOwnerPrivate(convo, cfg), isOwnerSpeaker: turnRole === 'owner', text: batchText, toolRound: round, baseMaxTokens: cfg.maxTokens })
       : turnBudget
     let msg: any
     try {
-      msg = await callModel(creds, cfg, messages, roundBudget.maxTokens, true, draftRoute, activeTools, round > 0 ? 'tool_followup' : (prompt.callReason ?? resolveDraftCallReason({ round, engineer })))
+      msg = await callModel(creds, cfg, messages, roundBudget.maxTokens, !life15, draftRoute, activeTools)
     }
     catch (error) {
       logExchange({ event: 'skip', stage: 'draft', convo: convo.key, reason: 'upstream-fail', model: draftModels[0], round, error: String(error).slice(0, 300), ms: Date.now() - t0 })
       return { ok: false, state }
     }
     if (staleGroupReply(convo)) {
+      if (!dryRunSink && round === 0 && !usedTools && !state.sentAny && !state.reactedAny && !state.deliveryUncertain) revisitContinuation(convo, lines)
       state.silent = !state.sentAny
       break
     }
+    if(life15 && (msg.tool_calls?.length || !life15.accept(String(msg.content??'').trim()))){state.silent=true; break}
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
     if (toolCalls.length) {
       usedTools = true
@@ -6124,6 +6260,10 @@ async function runQqToolLoop(opts: {
         )
         if (tc?.function?.name === 'qq_tool_index' && Array.isArray(result?.matchedNames)) {
           for (const n of result.matchedNames) unlockedToolNames.add(String(n))
+        }
+        if (fishStickerPlan(convo)?.sent || (convo.type === 'group' && state.sentSticker)) {
+          state.sentSticker = state.sentAny = state.replyComplete = true
+          break
         }
         expressionBatchComplete = expressionBatchComplete && result.ok === true && result.reply_expression === true
         messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result) })
@@ -6151,6 +6291,7 @@ async function runQqToolLoop(opts: {
     const rawContent = String(msg.content ?? '').trim()
     const delivery = await deliverTextReply(rawContent, 'content-fallback')
     if (activeGroupReply.getStore()?.stopped) { state.silent = !state.sentAny; break }
+    if(life15)break
     if (!delivery.delivered && delivery.rejectedReason && !fallbackRetried && !engineer && round < 5) {
       fallbackRetried = true
       messages.push({ role: 'assistant', content: rawContent })
@@ -6165,7 +6306,7 @@ async function runQqToolLoop(opts: {
       const finalMsg = await callModel(creds, cfg, [
         ...messages,
         { role: 'user', content: '（工具已经执行完了，不要再调用工具。请直接根据上面拿到的结果回答：查到了就直说答案，没查到就坦白说没查到；确认不该回复再空着。）' },
-      ], Math.max(turnBudget.maxTokens, 360), false, draftRoute, TOOLS, 'tool_followup')
+      ], Math.max(turnBudget.maxTokens, 360), false, draftRoute)
       await deliverTextReply(String(finalMsg?.content ?? '').trim(), 'tool-wrapup')
     }
     catch (error) {
@@ -6221,6 +6362,8 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
   })).join('\n')
   const directed = convo.type === 'private' || convo.wakeDirected || directedLines.length > 0
   const groupTurn = convo.type === 'group' && !engineer ? planGroupTurn(lines, directed, t0, proactive, convo.context) : undefined
+  if (groupTurn) groupTurn.sensitiveContext = sensitiveContext(convo.context.filter(line =>
+    line.userId !== cfg.selfId && line.ts && t0 - line.ts < 90_000))
   const seen = new Set(convo.context)
   if (groupTurn?.target.messageId && !directed) {
     const index = convo.context.findLastIndex(line => line.messageId === groupTurn.target.messageId)
@@ -6232,26 +6375,46 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
     && lines.some(l => l.triggers?.ownerHit && !(l.triggers?.atOthers?.length))
     && lines.every(l => Number(l.userId) === Number(cfg.ownerId) || Boolean(l.triggers?.ownerHit))
 
-  let proactiveDelivered = false
+  let finish11: ((sent:boolean,unknown:boolean,cancel:boolean)=>void)|undefined
+    let sent11=false, unknown11=false
+    const anchor15 = convo.context.at(-1)
+    let proactiveDelivered = false
   try {
     await compactContext(convo, cfg)
     if (!engineer && !proactive) {
-      const gate = evaluateGroupAutoReplyGate({
+      let observe11: any
+      let gateTime11 = Date.now()
+      let trialCfg = cfg
+      if (!directed && convo.type === 'group' && identityOk) {
+        try {
+          const modulePath = 'file:///E:/AI/DaFeiYuRuntime/A11/actions.mjs'
+          observe11 = await import(modulePath)
+          gateTime11=Date.now()
+          trialCfg = observe11.policy(cfg,{now:gateTime11})
+        } catch { /* Use unchanged limits if the trial store is unavailable. */ }
+      }
+      const gateInput11 = { nowMs: gateTime11,
         directed,
         ownerFollowUpOnly,
         lastReplyTargetOwner: convo.lastReplyTargetOwner,
         lastReplyWasDirected: convo.lastReplyWasDirected,
         lastReplyAt: convo.lastReplyAt,
         autoReplyCount: convo.autoReplyCount,
-        maxAutoReplies: cfg.maxAutoReplies,
-        minReplyIntervalMs: cfg.minReplyIntervalMs,
-      })
+        maxAutoReplies: trialCfg.maxAutoReplies,
+        minReplyIntervalMs: trialCfg.minReplyIntervalMs,
+      }
+      const gate = evaluateGroupAutoReplyGate(gateInput11)
+      if (observe11 && !dryRunSink) try {
+        const original11 = evaluateGroupAutoReplyGate({...gateInput11,maxAutoReplies:cfg.maxAutoReplies,minReplyIntervalMs:cfg.minReplyIntervalMs})
+        finish11 = observe11.begin(cfg,trialCfg,convo.key,gateInput11.nowMs,gate.blocked,original11.blocked)
+      } catch {}
       if (gate.resetCountOnPass) convo.autoReplyCount = 0
       if (gate.blocked) {
-        if (gate.blocked === 'skipped:interval' && (directed || (ownerFollowUpOnly && convo.autoReplyCount < cfg.maxAutoReplies))) {
+        if (gate.blocked === 'skipped:interval' && (directed || (ownerFollowUpOnly && convo.autoReplyCount < trialCfg.maxAutoReplies))) {
+          finish11 = undefined
           convo.buffer.unshift(...lines)
           const sinceLastMs = convo.lastReplyAt ? Date.now() - convo.lastReplyAt : 0
-          const waitMs = Math.max(1000, Math.min(cfg.minReplyIntervalMs, cfg.minReplyIntervalMs - sinceLastMs + 150))
+          const waitMs = Math.max(1000, Math.min(trialCfg.minReplyIntervalMs, trialCfg.minReplyIntervalMs - sinceLastMs + 150))
           if (!convo.timer) convo.timer = setTimeout(() => void processBatch(convo), waitMs)
           logExchange({ event: 'interval-rescheduled', convo: convo.key, waitMs, lines: lines.length, ownerFollowUpOnly, incoming: batchText.slice(0, 160) })
           return { ok: false, sent: false, silent: false }
@@ -6260,8 +6423,8 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
           event: gate.blocked,
           convo: convo.key,
           count: gate.count,
-          maxAutoReplies: cfg.maxAutoReplies,
-          minReplyIntervalMs: cfg.minReplyIntervalMs,
+          maxAutoReplies: trialCfg.maxAutoReplies,
+          minReplyIntervalMs: trialCfg.minReplyIntervalMs,
           sinceLastMs: convo.lastReplyAt ? Date.now() - convo.lastReplyAt : null,
           directed,
           incoming: batchText.slice(0, 160),
@@ -6272,10 +6435,11 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
       }
     }
 
-    if (groupTurn?.skip) {
+    const hold13 = !directed && !engineer && !proactive && convo.type === 'group' && socialChoice13(groupTurn,lines)==='hold'
+    if (groupTurn && (groupTurn.skip || hold13)) {
       const st = proState(convo.key, cfg)
       st.lastObserverMsgTs = Math.max(st.lastObserverMsgTs, t0)
-      logExchange({ event: 'skip', stage: 'group-topic', convo: convo.key, reason: groupTurn.skip })
+      logExchange({ event: 'skip', stage: 'group-topic', convo: convo.key, reason: groupTurn.skip || 'social-close' })
       return { ok: false, sent: false, silent: false }
     }
     const creds = loadBrainCreds()
@@ -6315,14 +6479,28 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
       })).join('\n')
     }
 
+    if (groupTurn && (track1Verdict?.restrained || sensitiveContext(lines))) groupTurn.sensitiveContext = true
+    if(proactive && !proactiveEvent && !engineer && !dryRunSink && (convo.type==='group'||isOwnerPrivate(convo,cfg)) && (lines.length || !await start15(convo,cfg,anchor15))) return {ok:false,sent:false,silent:true}
     const prompt = await buildQqBatchPrompt({ groupTurn, convo, cfg, lines, batchText, turnRole, directed, proactive, observe, engineer, proactiveEventText: proactiveEvent?.text, timeSense })
     logExchange({ event: 'track2', convo: convo.key, model: prompt.draftModels[0], tier: prompt.turnBudget.tier, budgetReason: prompt.turnBudget.reason, mode: engineer ? 'engineer' : proactive ? 'proactive' : observe ? 'observe' : 'reply', directed, turnRole, urgency: track1Verdict?.urgency ?? null, autoReplyCount: convo.autoReplyCount })
     logExchange({ event: 'draft-config', convo: convo.key, maxTokens: prompt.turnBudget.maxTokens, reasoning: (cfg.thinking && prompt.turnBudget.enableThinking) ? prompt.turnBudget.reasoningEffort : 'none' })
 
+    if(!engineer&&!proactive)await prepare20(convo,cfg,lines,prompt,turnRole)
     const generate = () => runQqToolLoop({ convo, cfg, creds, lines, batchText, turnRole, engineer, t0, prompt })
+    const delivered: string[] = []
     const { ok, state } = groupTurn
-      ? await activeGroupReply.run({ convo, turn: groupTurn, seen, selfId: cfg.selfId }, generate)
+      ? await activeGroupReply.run({ convo, turn: groupTurn, seen, selfId: cfg.selfId, delivered }, generate)
       : await generate()
+    sent11 = !!state.sentAny
+    unknown11 = !!state.deliveryUncertain
+    const result20=reading20.get(prompt)
+    if(result20)try{result20.finish({delivery:unknown11?'unknown':ok&&sent11&&result20.mid?'sent':'unsent',messageId:result20.mid})}catch{logExchange({event:'review-failed'})}
+
+    if (groupTurn && !dryRunSink && delivered.length && !proactive) {
+      const intent = convo.social?.delivered(groupTurn, delivered.reverse().join('\n'), Date.now())
+      if (intent) emitMilltinaQqIntent(intent, 'right')
+      else if (directed && observe && !restrained(groupTurn)) emitMilltinaQqIntent('wave', 'left')
+    }
     if (!ok) return { ok: false, sent: false, silent: state.silent }
 
     if (!state.sentAny && state.silent && convo.type === 'group' && !proactive) {
@@ -6347,9 +6525,11 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
   finally {
     // Proactive quota and `lastBotTs` only move for turns that really delivered a message.
     // Event reminders are not part of the proactive quota, so they settle their own store instead.
+    if(proactive)interests15.delete(convo)
     if (proactive && !proactiveEvent) settleProactiveTurn(convo.key, proactiveDelivered)
     convo.activeToolTrace = undefined
     convo.pendingReplyToMessageId = undefined
+    try { finish11?.(sent11,unknown11,!!groupTurn && a11Cancelled.has(groupTurn)) } catch {}
     convo.processing = false
   }
 }
@@ -6358,6 +6538,294 @@ async function processBatch(convo: Convo, proactive = false, observe = false, en
 const mutedConvos = new Set<string>()
 const startedAt = Date.now()
 
+async function agentDiagnostic(arg: string, id: string): Promise<string> {
+  if (/^规划(?:\s|$)/.test(arg)) return agentCollab(arg, id)
+  if (/^协作(?:\s|$)/.test(arg)) return agentCollab(arg.slice(2).trim(), id)
+  if (collabPlan(arg)) return agentCollab(arg, id)
+  const query = arg.toLowerCase().match(/^(?:进度|status)(?:\s+([a-f0-9]{24}))?$/)
+  const kind = /^(自检|check)$/i.test(arg) ? 'check' : /^(报告|report)$/i.test(arg) ? 'report' : 'plan'
+  if (!query && kind === 'plan' && (!arg || arg.length > 180 || !/[一-龥]/.test(arg) || /^(进度|status)/i.test(arg)))
+    return '试试 /agent 先查任务，有失败再看协作执行器。也可以用 /agent 自检、/agent 报告 或 /agent 进度 [编号]。'
+  try {
+    const token = (process.env.AIRI_TASKS_TOKEN || readFileSync(process.env.AIRI_TASKS_TOKEN_FILE || 'C:/tmp/airi-qq-brain/a1-tasks.token', 'utf8')).trim()
+    if (token.length < 32) return '桌面任务凭据不可用，未执行检查。'
+    const url = 'http://127.0.0.1:18810/tasks/diagnostics/jobs/'
+    const options = {
+      headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      redirect: 'error' as const,
+    }
+    let res: Response
+    try {
+      res = await fetch(url + (query ? query[1] || 'latest' : 'submit'), {
+        ...options,
+        method: query ? 'GET' : 'POST',
+        body: query ? undefined : JSON.stringify(kind === 'plan' ? { id, kind, goal: arg } : { id, kind }),
+        signal: AbortSignal.timeout(3000),
+      })
+    }
+    catch {
+      if (query) throw new Error('Query unavailable')
+      res = await fetch(url + id, { ...options, signal: AbortSignal.timeout(1500) })
+    }
+    if (res.status === 400 && kind === 'plan' && !query)
+      return '未派单。我目前只查引擎、时钟、任务、协作和定时计划。请把修改或外发要求分开。'
+    if (!res.ok) return '桌面未确认任务，接口返回 HTTP ' + res.status + (query ? '。' : '。可查 /agent 进度 ' + id)
+    const receipt = await res.json() as { ok?: boolean, task?: Record<string, unknown> | null }
+    if (receipt.ok !== true) throw new Error('Missing receipt')
+    const t = receipt.task
+    if (query && t === null) return '暂时没找到这条任务记录。'
+    const expected = query ? query[1] : id
+    if (t?.kind === 'plan' && (query || kind === 'plan')) return formatDiagnosticPlan(t, expected)
+    if (!t || typeof t.id !== 'string' || !/^[a-f0-9]{24}$/.test(t.id) || (expected && t.id !== expected)
+      || (t.kind !== 'check' && t.kind !== 'report') || (!query && t.kind !== kind)
+      || typeof t.total !== 'number' || t.total !== (t.kind === 'check' ? 2 : 3) || typeof t.done !== 'number' || !Number.isInteger(t.done)
+      || t.done < 0 || t.done > t.total || typeof t.updatedAt !== 'number' || !Number.isSafeInteger(t.updatedAt))
+      return '桌面检查回执不完整，暂时无法确认。'
+    const label = t.kind === 'check' ? '自检' : '报告'
+    const stamp = new Date(t.updatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+    const progress = label + ' ' + t.done + '/' + t.total + (t.recovered ? '（中断后恢复）' : '') + ' · ' + stamp + '\n编号 ' + t.id
+    if (t.state === 'failed') return '检查失败，已停止重试。' + progress
+    if (t.state === 'pending' || t.state === 'waiting' || t.state === 'running')
+      return '任务已受理。' + progress + '\n可查 /agent 进度 ' + t.id
+    const v = t.data as Record<string, unknown> | undefined
+    if (t.state !== 'completed' || t.done !== t.total || !v || typeof v.checkedAt !== 'number'
+      || typeof v.engine !== 'string' || !/^[a-z0-9_-]{1,32}$/i.test(v.engine))
+      return '桌面检查回执不完整，暂时无法确认。'
+    const counts = t.kind === 'report' ? [v.tools, v.tasks, v.workers, v.running, v.failed, v.schedules] : [v.tools]
+    if (!v.tools || !counts.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0))
+      return '桌面统计不完整，暂时无法确认。'
+    const result = progress + '\n检查时引擎 ' + v.engine + ' 在线，时钟工具调用成功。已登记 ' + v.tools + ' 个工具。'
+    if (t.kind === 'check') return result
+    return result + '\n任务记录 ' + v.tasks + ' 条，定时计划 ' + v.schedules + ' 条。协作记录共 ' + v.workers + ' 条，其中运行中 ' + v.running + ' 条，失败 ' + v.failed + ' 条。'
+  }
+  catch {
+    return '没拿到桌面检查回执，暂时无法确认结果。' + (query ? '' : '可查 /agent 进度 ' + id)
+  }
+}
+function formatDiagnosticPlan(t: Record<string, unknown>, expected?: string): string {
+  const bad = '检查结果不完整，暂时无法确认。'
+  if (typeof t.id !== 'string' || !/^[a-f0-9]{24}$/.test(t.id) || (expected && t.id !== expected)
+    || typeof t.updatedAt !== 'number' || !Number.isSafeInteger(t.updatedAt)
+    || !Array.isArray(t.steps) || t.steps.length < 1 || t.steps.length > 5 || t.total !== t.steps.length)
+    return bad
+  const labels: Record<string, string> = { engine: '引擎', clock: '时钟', tasks: '任务', workers: '协作', schedules: '定时' }
+  const seen = new Set<string>()
+  const lines: string[] = []
+  const stamp = (ms: number) => new Date(ms).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+  let done = 0
+  let errors = 0
+  let gate: number | undefined
+  for (const s of t.steps as Record<string, unknown>[]) {
+    if (!s || typeof s.id !== 'string' || !Object.hasOwn(labels, s.id) || seen.has(s.id)) return bad
+    seen.add(s.id)
+    const label = labels[s.id]
+    if (s.status === 'skipped') {
+      if (gate !== 0 && !errors) return bad
+      lines.push(label + (gate === 0 ? '：条件未触发，跳过' : '：前置检查失败，跳过'))
+      continue
+    }
+    if (s.status === 'failed') {
+      lines.push(label + '：未能核实')
+      errors++
+      continue
+    }
+    if (s.status !== 'completed') {
+      if (!['pending', 'running', 'waiting'].includes(String(s.status)) || ['completed', 'failed'].includes(String(t.state))) return bad
+      lines.push(label + (s.status === 'running' ? '：检查中' : '：待查'))
+      continue
+    }
+    const d = s.data as Record<string, unknown> | undefined
+    if (!d || !count(d.at) || typeof d.alternate !== 'boolean') return bad
+    const suffix = d.alternate ? '（备用来源）' : ''
+    let answer: string
+    if (s.id === 'engine') {
+      if (typeof d.engine !== 'string' || !/^[a-z0-9_-]{1,32}$/i.test(d.engine) || !count(d.tools) || !d.tools) return bad
+      answer = d.engine + ' 在线，登记工具 ' + d.tools + ' 个'
+    }
+    else if (s.id === 'clock') {
+      if (!count(d.wall) || Math.abs(d.wall - d.at) > 15000) return bad
+      answer = stamp(d.wall) + '（本机）'
+    }
+    else if (s.id === 'schedules') {
+      if (!count(d.enabled) || !count(d.count) || d.enabled > d.count) return bad
+      answer = d.count + ' 条，启用 ' + d.enabled
+    }
+    else {
+      if (!count(d.count) || !count(d.running) || !count(d.failed) || !count(d.waiting)
+        || d.running + d.failed + d.waiting > d.count) return bad
+      if (s.id === t.gate) gate = d.failed
+      answer = d.count + ' 条，运行 ' + d.running + '，等待 ' + d.waiting + '，失败 ' + d.failed
+    }
+    lines.push(label + '：' + answer + suffix)
+    done++
+  }
+  if (done !== t.done || (t.state === 'completed' && errors) || (t.state === 'failed' && !errors)) return bad
+  const state = t.state === 'completed' ? '检查完成' : t.state === 'failed' ? (done ? '部分完成' : '检查失败') : '检查中'
+  if (state === '检查中' && !['pending', 'running', 'waiting'].includes(String(t.state))) return bad
+  return [state + (t.recovered ? '（已续跑）' : '') + ' · ' + stamp(t.updatedAt), ...lines, '编号 ' + t.id].join('\n')
+}
+async function agentCollab(arg: string, id: string): Promise<string> {
+  const query = arg.match(/^进度(?:\s+([a-f0-9]{24}))?$/)
+  const planning = /^规划(?:\s|$)/.test(arg)
+  const kind = planning ? goalKind(arg.slice(2).trim()) : collabPlan(arg)
+  if (planning && !kind) return '未派单。试试 /agent 规划 昨天QQ的token花在哪，或 /agent 规划 检查聊天回复和协作执行器。支持组合，只做本地记录分析和离线测试。'
+  const key = /^(列表|任务列表|最近任务)$/.test(arg) ? 'list' : /^(未完成|待办|进行中)$/.test(arg) ? 'pending' : query ? query[1] || 'latest' : arg === '状态' ? 'status' : kind ? 'submit' : ''
+  if (!key) return '未派单。可以说“/agent 协作 查昨天 QQ 用量并跑离线回归”，也支持社交回归、列表、未完成、状态、进度 [编号]。'
+  const url = 'http://127.0.0.1:18810/tasks/collab/'
+  const unknown = '暂时无法确认协作结果。请查 /agent 协作 进度' + (kind ? ' ' + id : '')
+  try {
+    const token = (process.env.AIRI_TASKS_TOKEN || readFileSync(process.env.AIRI_TASKS_TOKEN_FILE || 'C:/tmp/airi-qq-brain/a1-tasks.token', 'utf8')).trim()
+    if (token.length < 32) return '协作凭据不可用。'
+    const options = { headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, redirect: 'error' as const }
+    let res: Response
+    try {
+      res = await fetch(url + key, { ...options, method: kind ? 'POST' : 'GET', body: kind ? JSON.stringify({ id, kind }) : undefined, signal: AbortSignal.timeout(3000) })
+    }
+    catch {
+      if (!kind) return unknown
+      res = await fetch(url + id, { ...options, signal: AbortSignal.timeout(1600) })
+    }
+    if (res.status === 404 && query) return '没找到协作任务。'
+    if (res.status === 429) return '协作请求太密，请稍后再试。'
+    const data = await res.json()
+    if (!res.ok || data?.ok !== true) return data?.error === 'offline' ? '协作终端离线，未派单。' : unknown
+    if (key === 'status') return data.online === true ? '协作终端在线，执行方状态以实际回执为准。' : '协作终端离线。'
+    if (key === 'pending' || key === 'list') {
+      if (!Array.isArray(data.items) || data.items.length > 10) return unknown
+      const names: Record<string,string> = {usage:'用量',tests:'回归',both:'用量与回归',social:'社交回归',plan1:'用量分析',plan2:'聊天诊断',plan3:'用量和聊天',plan4:'协作诊断',plan5:'用量和协作',plan6:'聊天和协作',plan7:'综合诊断'}
+      const states: Record<string,string> = {running: data.online ? '进行中' : '暂停', completed:'完成',failed:'未通过'}
+      const rows = [key === 'pending' ? '未完成任务（最近10项）' : '最近10项协作任务']
+      if (!data.items.length) return key === 'pending' ? '没有等待中的协作任务。' : '没有协作记录。'
+      for (const t of data.items) {
+        if (!t || !/^[a-f0-9]{24}$/.test(t.id) || !Object.hasOwn(names,t.kind) || !Object.hasOwn(states,t.state) || !Number.isInteger(t.done) || !Number.isInteger(t.total) || t.done<0 || t.total>6 || t.done>t.total) return unknown
+        rows.push(names[t.kind] + ' ' + states[t.state] + ' ' + t.done + '/' + t.total + (t.resumes ? ' 已续跑' : '') + ' ' + t.id)
+      }
+      return rows.join('\n')
+    }
+    const task = data.task
+    if (!task || !/^[a-f0-9]{24}$/.test(task.id) || (kind && (task.id !== id || task.kind !== kind)) || (query?.[1] && query[1] !== task.id)) return unknown
+    if (/^plan[1-7]$/.test(task.kind)) return showPlan(task, unknown)
+    const lanes = task.kind === 'usage' ? ['text', 'vision', 'cache'] : task.kind === 'tests' ? ['worker', 'core'] : task.kind === 'both' ? ['text', 'vision', 'cache', 'worker', 'core'] : task.kind === 'social' ? ['social'] : []
+    const names: Record<string, string> = { text: '文本', vision: '视觉', cache: '缓存', worker: '执行器', core: '核心', social: '社交回归' }
+    const states: Record<string, string> = { queued: '待派', sending: '派送中', sent: '待回执', held: '排队', uncertain: '送达未知', failed: '失败', mismatch: '复核不符', timed_out: '超时' }
+    if (!lanes.length || task.parts.length !== lanes.length || !/^\d{4}-\d\d-\d\d$/.test(task.date)) return unknown
+    const lines: string[] = []
+    let total = 0
+    let verified = 0
+    for (const [i, lane] of lanes.entries()) {
+      const p = task.parts[i]
+      if (p.lane !== lane || !['anti', 'opencode', 'dsh'].includes(p.peer)) return unknown
+      const prefix = names[lane] + '（' + (p.prior === 'dsh' ? 'DSH转' : '') + p.peer + (p.rework ? '·返工1次' : '') + '）'
+      if (p.state !== 'verified') {
+        lines.push(prefix + (Object.hasOwn(states, p.state) ? states[p.state] : '未知'))
+        continue
+      }
+      if (!Array.isArray(p.answer) || p.answer.length !== 2 || !p.answer.every((n: number) => Number.isSafeInteger(n) && n >= 0)) return unknown
+      const [x, y] = p.answer
+      const testLane = ['social', 'worker', 'core'].includes(lane)
+      if (testLane && (x !== y || !y)) return unknown
+      verified++
+      if (!testLane && lane !== 'cache') total += y
+      lines.push(prefix + (testLane ? x + '/' + y + ' 通过' : lane === 'cache' ? '命中 ' + y + ' / 输入 ' + x : x + ' 次，' + y + ' tokens'))
+    }
+    const done = task.state === 'completed' && verified === lanes.length
+    const title = task.kind === 'usage' ? task.date + ' QQ 用量' : task.kind === 'both' ? task.date + ' QQ 用量与回归' : task.kind === 'social' ? '社交回归' : '离线回归'
+    return [title + (done ? '已复核' : task.state === 'failed' ? '未通过' : task.online ? '已受理，核验中' : '暂停，终端离线'), task.resumes > 0 ? '中断后已续跑' : '', ...lines,
+      done && lanes.includes('text') ? '合计 ' + total + ' tokens（缓存已含）' : '', '编号 ' + task.id, done ? '' : '/agent 协作 进度 ' + task.id].filter(Boolean).join('\n')
+  }
+  catch { return unknown }
+}
+function collabPlan(raw: string): string {
+  if (raw.length > 120) return ''
+  const s = raw.normalize('NFKC').toLowerCase().replace(/[\s,。!、?]+/g, '')
+  if (/^(用量|昨日用量|昨天用量)$/.test(s)) return 'usage'
+  if (/^(回归|离线回归|跑回归)$/.test(s)) return 'tests'
+  const remainder = s.replace(/昨天|昨日|qq|tokens?|用量|消耗|耗费|花费|缓存|命中|总计|合计|统计|多少|用了|核对|核查|检查|测试|验证|执行|通过|情况|用例|本地|离线|回归|社交|聊天|顺便|同时|并行|一起|以及|然后|看看|帮忙|麻烦|一下|一遍|一轮|一次|一趟|一下子|帮|我|请|你|给|查|跑|做|看|算|下|的|和|并|再|了|有|吧|吗|呢|量|数/g, '')
+  if (remainder) return ''
+  const usage = /昨日|昨天/.test(s) && /token|用量|消耗|缓存命中/.test(s)
+  const regression = s.includes('回归')
+  const social = /社交|聊天/.test(s)
+  if (social) return regression && !usage && !/昨天|昨日|token/.test(s) ? 'social' : ''
+  if (!usage && /昨日|昨天|token|用量|消耗|缓存/.test(s)) return ''
+  if (!regression && /离线|用例|测试/.test(s)) return ''
+  return usage ? regression ? 'both' : 'usage' : regression ? 'tests' : ''
+}
+function goalKind(raw: string): string {
+  const s = raw.normalize('NFKC').toLowerCase().replace(/[\s,。!、?]+/g, '')
+  if (!s || s.length > 120) return ''
+  const extra = s.replace(/哪里|哪儿|哪些|最近|私聊|现在|正不正常|是不是|有无|功能|桌面|工作子窗口|子窗口|去向|分布|集中|主要|大肥鱼|麻烦|帮忙|帮我|请你|请|你|我|自己|自行|自动|先|再|一下|一遍|顺便|一起|并且|同时|以及|还有|和|并|跟|也|分析|检查|排查|看看|查看|诊断|查查|查|看|找找|找|确认|核查|评估|判断|了解|统计|解释|昨天|昨日|qq|tokens?|用量|消耗|耗费|开销|花费|花|用|主要|多少|最多|在|去了|到|哪里|哪儿|哪|地方|部分|上|这么|那么|多|高|低|慢|少|为什么|怎么|原因|正常|异常|稳定|是否|有没有|能否|情况|状态|问题|健康|可用|工作|运行|群聊|聊天|群里|发言|回复|回话|说话|消息|频率|协作|执行器|任务|派单|助手|系统|链路|的|得|都|还|很|了|有|没|在|是|吗|呢|吧|下/g,'')
+  if (extra) return ''
+  const spend = /token|用量|消耗|开销|耗费/.test(s)
+  const chat = /私聊|聊天|群聊|发言|回复|回话|说话/.test(s)
+  const health = /执行器|派单|协作/.test(s)
+  const n = Number(spend) + 2 * Number(chat) + 4 * Number(health)
+  return n ? 'plan' + n : ''
+}
+
+function showPlan(task: any, unknown: string): string {
+  const mask = Number(task.kind.slice(4))
+  const stages: Record<string,string> = {text:'文本消耗',vision:'视觉消耗',cache:'输入缓存',worker:'执行器测试',core:'核心测试',social:'社交回归'}
+  const reasons: Record<string,string> = {text:'文本占比最高',vision:'视觉占比最高',cache:'输入超过总量一半',worker:'离线验证派单和结束状态',core:'历史有失败、缺少基线或执行器未通过',social:'数据不足、未发出或有取消记录'}
+  if (!Array.isArray(task.parts) || task.parts[0]?.lane !== 'plan' || !/^\d{4}-\d\d-\d\d$/.test(task.date)) return unknown
+  const f = task.facts
+  const title = [mask&1?'用量':'',mask&2?'群聊':'',mask&4?'协作':''].filter(Boolean).join('、')
+  const lines = ['规划 · '+title + (task.state === 'completed' ? ' 已核验' : task.state === 'failed' ? ' 未通过或数据不足' : task.online ? ' 执行中' : ' 等待恢复')]
+  if (!f) lines.push(task.state === 'failed' ? '未能取得检查数据。' : '先查本地记录，再按结果追加核验。')
+  else {
+    for (const k of ['text','vision','input','calls','priv','privSent','turns','sent','directed','missed','cancel','continued','previous','failed','missing'])
+      if (!Number.isSafeInteger(f[k]) || f[k] < 0) return unknown
+    if (mask&1) {
+      const total = f.text + f.vision
+      lines.push(task.date+' QQ '+total+' tokens，文本 '+f.text+'，视觉 '+f.vision+'。'+(f.missing?'不完整记录 '+f.missing+' 条。':''))
+      if (total) lines.push('输入占 '+(100*f.input/total).toFixed(1)+'%，'+(f.input>total/2?'优先检查上下文和缓存复用。':'优先检查输出长度。'))
+      else lines.push('缺少有效用量记录。')
+    }
+    if (mask&2) {
+      lines.push('按昨日回复日志分析，未发送也可能是主动沉默。')
+      lines.push(task.date+' 群聊已记录 '+f.turns+' 轮，发出 '+f.sent+' 轮。被直接叫到 '+f.directed+' 轮，未发出 '+f.missed+' 轮。')
+      lines.push('私聊记录 '+f.priv+' 轮，发出 '+f.privSent+' 轮。')
+      lines.push('取消发送 '+f.cancel+' 次，其中对方继续发言 '+f.continued+' 次。'+(f.continued?'可先看连发消息的合并时机。':''))
+    }
+    if (mask&4) lines.push('最近 '+f.previous+' 个执行器和核心测试子项中，未通过 '+f.failed+' 个。')
+  }
+  const seen = new Set<string>()
+  for (const p of task.parts.slice(1)) {
+    if (!Object.hasOwn(stages,p.lane) || seen.has(p.lane) || !['anti','opencode','dsh','local'].includes(p.peer)) return unknown
+    seen.add(p.lane)
+    const ok = p.state === 'verified'
+    if (ok && (!Array.isArray(p.answer) || p.answer.length !== 2 || !p.answer.every((n:number)=>Number.isSafeInteger(n)&&n>=0))) return unknown
+    if (task.state === 'completed' && !ok) return unknown
+    let result = ['failed','timed_out','mismatch'].includes(p.state)?'未通过':p.state==='queued'?'待派':'待回执'
+    if (ok) {
+      const [x,y] = p.answer
+      if (['worker','core','social'].includes(p.lane) && (x!==y || !y)) return unknown
+      result = p.lane==='cache'?'命中 '+y+' / '+x : ['text','vision'].includes(p.lane)?x+' 次，'+y+' tokens':x+'/'+y+' 通过'
+    }
+    lines.push(reasons[p.lane]+' → '+stages[p.lane]+'（'+(p.peer==='local'?'本机':p.peer)+'）'+result)
+  }
+  if (task.state==='completed' && (!f || task.parts[0].state!=='verified' || (mask&1 && (!seen.has(f.text>=f.vision?'text':'vision') || (f.input>(f.text+f.vision)/2&&!seen.has('cache')))) || (mask&4&&!seen.has('worker')) || (mask&2&&(!f.sent||f.missed||f.cancel)&&!seen.has('social')))) return unknown
+  if (mask&4) lines.push('检查范围为历史记录和离线测试，不代表所有窗口实时在线。')
+  if (task.resumes) lines.push('中断后已续跑')
+  lines.push('/agent 协作 进度 '+task.id)
+  return lines.join('\n')
+}
+
+async function runOwnerRead(arg: string, id: string, key: string): Promise<string> {
+  try {
+    const file = 'file:///E:/AI/DaFeiYuRuntime/A9/autonomy.mjs'
+    const { run } = await import(file)
+    const scope = createHash('sha256').update('a9/' + key).digest('hex').slice(0, 24)
+    let token = ''
+    try { token = (process.env.AIRI_TASKS_TOKEN || readFileSync(process.env.AIRI_TASKS_TOKEN_FILE || 'C:/tmp/airi-qq-brain/a1-tasks.token', 'utf8')).trim() }
+    catch { /* QQ aggregates remain available without the desktop service. */ }
+    const goal = arg.slice(2).trim()
+    const creds = !goal || /^(进度|帮助)(?:\s|$)/.test(goal) ? null : loadBrainCreds()
+    return await run(goal, id, scope, { creds, token, request: fetch })
+  }
+  catch { return '自主检查暂不可用，未确认的结果不会当作成功。' }
+}
+
 async function handleCommand(convo: Convo, cfg: QqOnebotConfig, text: string, replyToId?: any): Promise<boolean> {
   const cmd = text.trim()
   if (!cmd.startsWith('/')) return false
@@ -6365,10 +6833,78 @@ async function handleCommand(convo: Convo, cfg: QqOnebotConfig, text: string, re
   const name = rawName.toLowerCase()
   const arg = rest.join(' ').trim()
   const reply = (s2: string) => sendText(convo, cfg, s2, replyToId)
+  if (name === 'agent') {
+    if (!isOwnerPrivate(convo, cfg)) return true
+    try {
+      const mid = validOnebotMessageId(replyToId)
+      if (mid === null || !convo.key) {
+        await reply('缺少有效的消息编号，未派单。')
+        return true
+      }
+      const jobId = createHash('sha256').update('agent-v1/' + convo.key + '/' + mid).digest('hex').slice(0, 24)
+      if(/^(经验|统筹)(?: |$)/.test(arg)){
+        const owner20=()=>{
+          const live=getConfig()
+          if(dryRunSink||stopped||!identityOk||!live.enable||live.quietAll||live.allowWrite===false||live.selfId!==cfg.selfId||!isOwnerPrivate(convo,live))throw Error('owner')
+          return live
+        }
+        try{
+          const mod=await import(base20+'experience.mjs')
+          const answer=await mod.command(scope15(convo,owner20()),arg,jobId,(key:string,body?:any)=>{owner20();return request20(key,body)})
+          const live=owner20()
+          await sendText(convo,{...live,voicePolicy:{...live.voicePolicy,enabled:false}},answer,replyToId,undefined,{diagnosticKey:jobId})
+        }catch{logExchange({event:'review-command-unconfirmed'})}
+        return true
+      }
+      if (/^(执行|确认|撤销|拒绝|授权|观察|复盘)(?:\s|$)/.test(arg)) {
+        const access = () => {
+          const live = getConfig()
+          if (!identityOk || !live.enable || live.allowWrite === false || live.quietAll || live.selfId !== cfg.selfId || !isOwnerPrivate(convo, live)) throw Error('owner only')
+          return live
+        }
+        access()
+        let answer = '未能确认执行结果。请查 /agent 授权，避免重复操作。'
+        try {
+          const modulePath = 'file:///E:/AI/DaFeiYuRuntime/A11/actions.mjs'
+          const actions = await import(modulePath)
+          const combined = arg.match(/^执行 诊断并保存 (.+)$/)
+          let operation = arg
+          let summary = ''
+          if (combined) {
+            summary = await runOwnerRead('自主 '+combined[1], jobId, convo.key)
+            access()
+            operation = '执行 保存报告 '+jobId
+          }
+          if (combined && !(summary.startsWith('已核对') && summary.endsWith(jobId))) answer = summary+'\n未创建保存授权。'
+          else {
+            const preview = await actions.command(operation, jobId, convo.key, access)
+            answer = (summary ? summary+'\n' : '') + preview
+          }
+        } catch { logExchange({ event: 'action-unconfirmed', convo: convo.key }) }
+        const current = access()
+        await sendText(convo, { ...current, voicePolicy: { ...current.voicePolicy, enabled: false } }, answer, replyToId, undefined, { diagnosticKey: jobId })
+        return true
+      }
+      const autonomous = /^自主(?:\s|$)/.test(arg)
+      if (autonomous && (!identityOk || !cfg.enable || cfg.allowWrite === false || cfg.quietAll)) return true
+      const response = autonomous ? await runOwnerRead(arg, jobId, convo.key) : await agentDiagnostic(arg, jobId)
+      if (autonomous) {
+        const live = getConfig()
+        if (!identityOk || !live.enable || live.allowWrite === false || live.quietAll || !isOwnerPrivate(convo, live) || live.selfId !== cfg.selfId) return true
+        await sendText(convo, { ...live, voicePolicy: { ...live.voicePolicy, enabled: false } }, response, replyToId, undefined, { diagnosticKey: jobId })
+        return true
+      }
+      await reply(response)
+    }
+    catch {
+      logExchange({ event: 'agent-diagnostic-delivery-uncertain', convo: convo.key })
+    }
+    return true
+  }
   logExchange({ event: 'owner-command', convo: convo.key, cmd: name, arg: arg.slice(0, 80) })
   switch (name) {
     case 'help':
-      await reply('可用命令：\n/help 帮助\n/status 运行状态\n/summary 总结最近这段聊天\n/stop 在当前会话闭嘴\n/resume 恢复说话\n/ignore <QQ号> 拉黑无视某个机器人/用户\n/unignore <QQ号> 移出黑名单\n/ignores 查看当前黑名单\n/draw <描述> 画一张图\n/say <文字> 让我原样说一句\n/farm 看星露谷执行器状态')
+      await reply('可用命令：\n/help 帮助\n/status 运行状态\n/summary 总结最近这段聊天\n/stop 在当前会话闭嘴\n/resume 恢复说话\n/ignore <QQ号> 拉黑无视某个机器人/用户\n/unignore <QQ号> 移出黑名单\n/ignores 查看当前黑名单\n/draw <描述> 画一张图\n/say <文字> 让我原样说一句\n/farm 看星露谷执行器状态\n/agent 自检、报告、进度 [编号] 或自然语言巡检，/agent 协作 查看协作菜单，/agent 规划 查看规划用法，/agent 自主 让模型选择只读工具，/agent 执行 查看授权操作，/agent 观察 查昨天，/agent 复盘 查试用（仅主人私聊）')
       return true
     case 'ignore': {
       const target = arg.replace(/\D+/g, '')
@@ -6393,7 +6929,7 @@ async function handleCommand(convo: Convo, cfg: QqOnebotConfig, text: string, re
     case 'status': {
       const up = Math.round((Date.now() - startedAt) / 60000)
       const st = await refreshStickers(cfg).catch(() => [])
-      await reply('在线，已运行 ' + up + ' 分钟。\n模型：' + (cfg.tracks?.draft || '默认') + '；思考：' + (cfg.thinking ? '开' : '关') + '\n表情库：' + st.length + ' 张（' + st.filter(x => x.desc).length + ' 张认识）\n已记录历史：' + readHistory(Date.now() - 7 * 200000006).length + ' /7天\n当前会话未读：' + convo.unread.length + ' 条；本会话 ' + (mutedConvos.has(convo.key) ? '已静音' : '正常说话'))
+      await reply('在线，已运行 ' + up + ' 分钟。\n模型：' + (cfg.tracks?.draft || '默认') + '；思考：' + (cfg.thinking ? '开' : '关') + '\n表情库：' + st.length + ' 张（' + st.filter(x => x.desc).length + ' 张认识）\n已记录历史：' + readHistory(Date.now() - 7 * 86400000).length + ' /7天\n当前会话未读：' + convo.unread.length + ' 条；本会话 ' + (mutedConvos.has(convo.key) ? '已静音' : '正常说话'))
       return true
     }
     case 'summary': {
@@ -6404,7 +6940,7 @@ async function handleCommand(convo: Convo, cfg: QqOnebotConfig, text: string, re
       const msg = await callModel(creds, cfg, [
         { role: 'system', content: '你在帮主人回顾群聊。用中文,分3-6 条要点每条一行，别加评论' },
         { role: 'user', content: transcript },
-      ], 500, false, undefined, TOOLS, 'summary_command').catch(() => null)
+      ], 500, false).catch(() => null)
       await reply(msg?.content ? String(msg.content).slice(0, 800) : '总结失败了，可能是模型超时。')
       return true
     }
@@ -6667,7 +7203,7 @@ async function runGroupAllowSelfTest(targetId: number): Promise<void> {
 }
 
 /** Ops hook: prove the「已加群/已发言」事实校验真的会拦。Write JSON
- * {"convo":"group:200000001","text":"我已经在这个群里发过言了"} into
+ * {"convo":"group:200000009","text":"我已经在这个群里发过言了"} into
  * SELFTEST_FACT; the result (input -> fixed + violations) lands in exchanges. */
 const SELFTEST_FACT = 'C:\\tmp\\airi-qq-onebot\\selftest-fact.txt'
 
@@ -6678,7 +7214,7 @@ async function runFactSelfTest(cfg: QqOnebotConfig): Promise<void> {
     writeFileSync(SELFTEST_FACT, '', 'utf8')
     if (!raw) return
     const spec = JSON.parse(raw)
-    const [kind, idStr] = String(spec?.convo ?? 'group:200000001').split(':')
+    const [kind, idStr] = String(spec?.convo ?? 'group:200000009').split(':')
     const convo = getConvo(kind === 'group' ? 'group' : 'private', Number(idStr) || cfg.ownerId)
     const input = String(spec?.text ?? '').trim()
     if (!input) return
@@ -6873,7 +7409,7 @@ async function onMessage(ev: any) {
   if (!inScope) return
   const convoKey = ev.message_type === 'group' ? `group:${groupIdMaybe}` : `private:${userId}`
   const mid = Number(ev.message_id ?? 0)
-  if (mid > 0) {
+  if (Number.isSafeInteger(mid) && mid !== 0) {
     const dedupeKey = `${convoKey}:${mid}`
     if (seenMessageIds.has(dedupeKey)) {
       logExchange({ event: 'dedupe-drop', convo: convoKey, messageId: mid })
@@ -7065,6 +7601,10 @@ async function handleInboundQueued(ev: any) {
   }
 
   // Owner slash commands: no model turn, direct answer.
+  if (convo.type==='group' && rawTime>0 && !quotedRef && !recSeg && !imageSegs.length && (!Array.isArray(ev.message) || ev.message.length===1 && ev.message[0]?.type==='text') && !atInfo.atOthers.length && !atInfo.atBot) {
+    const m14=userSpokenText.trim().match(/^\/群聊记忆\s+(状态|开启|清除|关闭)$/)
+    if(m14){await control14(convo,cfg,userId,incomingMsgId,m14[1],eventTs);return}
+  }
   if (userId === cfg.ownerId && text.trim().startsWith('/')) {
     const handled = await handleCommand(convo, cfg, text, ev.message_id).catch(() => false)
     if (handled) {
@@ -7072,6 +7612,7 @@ async function handleInboundQueued(ev: any) {
       return
     }
   }
+  remember20(convo,cfg,ev,incomingMsgId)
   const contextText = compactImageTextForContext(text, 100)
   const lastUnreadTs = convo.unread.length ? convo.unread[convo.unread.length - 1].ts : 0
   const unreadTs = Math.max(arrivalTs, lastUnreadTs + 1)
@@ -7081,6 +7622,9 @@ async function handleInboundQueued(ev: any) {
     return
   }
   if (ev.message_type === 'group') noteHuman(convo.key)
+  if (convo.type === 'group' && userId !== cfg.selfId && !dryRunSink)
+    convo.social?.observe(userId, contextText, eventTs)
+  if(!imageSegs.length && !recSeg && !atInfo.atOthers.length && (!quotedRef || quotedSelf) && !userSpokenText.trim().startsWith('/')) await hear15(convo,cfg,userId,incomingMsgId,userSpokenText,Number(quotedRef?.messageId||0),eventTs)
   convo.context.push({ speaker: nick, speakerKind: resolveSpeakerRole({ userId, selfId: cfg.selfId, ownerId: cfg.ownerId }), text: contextText, ts: eventTs, userId, messageId: incomingMsgId || undefined, triggers: lineTriggers })
   if (convo.context.length > CONTEXT_MAX) convo.context.splice(0, convo.context.length - CONTEXT_MAX)
   appendHistory({ ts: eventTs, convo: convo.key, type: ev.message_type === 'group' ? 'group' : 'private', id: convo.id, userId, nick, text: text.slice(0, 400), images: imageUrls, quote: quoteText, kind: 'chat', messageId: incomingMsgId || undefined })
@@ -7089,7 +7633,7 @@ async function handleInboundQueued(ev: any) {
   const waiter = waiters.get(convo.key)
   if (waiter) waiter(convo.unread.splice(0))
 
-  if (!wake) return
+  if (!wake) { if (!waiter) schedulePulse(convo,cfg); return }
   if (inQuietHours(cfg)) { logExchange({ event: 'quiet-skip', convo: convo.key }); return }
   if (!rateOk(cfg)) { logExchange({ event: 'rate-limited-wake', convo: convo.key }); return }
   if (convo.buffer.length > 0) {
@@ -7103,7 +7647,7 @@ async function handleInboundQueued(ev: any) {
   convo.buffer.push({ nick, text, ts: eventTs, messageId: incomingMsgId, userId, triggers: { ...lineTriggers }, ...(deferredPendingMedia ? { pendingMedia: { ev } } : {}) })
   const maxWindowMs = Math.max(cfg.batchWindowMs + 2000, 6000)
   const elapsedMs = Date.now() - convo.batchFirstAt
-  const waitMs = Math.min(cfg.batchWindowMs, Math.max(800, maxWindowMs - elapsedMs))
+  const waitMs = Math.min(convo.type === 'group' ? Math.min(2000, cfg.batchWindowMs) : cfg.batchWindowMs, Math.max(800, maxWindowMs - elapsedMs))
   if (convo.timer) clearTimeout(convo.timer)
   convo.timer = setTimeout(() => void processBatch(convo), waitMs)
 }
@@ -7114,6 +7658,25 @@ async function handleInboundQueued(ev: any) {
 let ws: WebSocket | null = null
 let stopped = true
 let backoffMs = 3000
+let wsCloseStreak = 0
+let wsLastCloseLogAt = 0
+let wsLastOpenAt = 0
+let wsLastCloseAt = 0
+let WS_HEALTH_FILE = "C:\\tmp\\airi-qq-onebot\\ws-health.json"
+function writeWsHealth(connected: boolean) {
+  try {
+    mkdirSync("C:\\tmp\\airi-qq-onebot", { recursive: true })
+    writeFileSync(WS_HEALTH_FILE, JSON.stringify({
+      connected,
+      streak: wsCloseStreak,
+      backoffMs,
+      lastOpenAt: wsLastOpenAt || null,
+      lastCloseAt: wsLastCloseAt || null,
+      updatedAt: Date.now()
+    }, null, 2), "utf8")
+  } catch { /* best-effort health snapshot */ }
+}
+
 let lastEventTs = Date.now()
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let watchdogTimer: ReturnType<typeof setInterval> | null = null
@@ -7150,7 +7713,10 @@ function connectWs() {
   }
   ws.onopen = () => {
     backoffMs = 3000
-    lastEventTs = Date.now()
+    wsCloseStreak = 0
+    wsLastOpenAt = Date.now()
+    lastEventTs = wsLastOpenAt
+    writeWsHealth(true)
     log('ws connected')
     logExchange({ event: 'ws-open' })
     void verifyIdentity(getConfig())
@@ -7171,7 +7737,13 @@ function connectWs() {
     }
   }
   ws.onclose = () => {
-    logExchange({ event: 'ws-close' })
+    wsCloseStreak++
+    wsLastCloseAt = Date.now()
+    writeWsHealth(false)
+    if (wsCloseStreak <= 2 || wsLastCloseAt - wsLastCloseLogAt >= 300000) {
+      wsLastCloseLogAt = wsLastCloseAt
+      logExchange({ event: 'ws-close', streak: wsCloseStreak, nextBackoffMs: backoffMs })
+    }
     if (!stopped) scheduleReconnect()
   }
   ws.onerror = () => { /* close event follows */ }
@@ -7184,7 +7756,7 @@ function scheduleReconnect() {
     reconnectTimer = null
     connectWs()
   }, backoffMs)
-  backoffMs = Math.min(backoffMs * 2, 30000)
+  backoffMs = Math.min(backoffMs * 2, 120000)
 }
 
 // ---------------------------------------------------------------------------
@@ -7222,10 +7794,13 @@ function readReminders(): ReminderItem[] {
 }
 
 function writeReminders(list: ReminderItem[]): void {
-  mkdirSync(REMINDER_DIR, { recursive: true })
-  const tmpPath = `${REMINDER_FILE}.tmp.${process.pid}.${Date.now()}`
-  writeFileSync(tmpPath, `${JSON.stringify(list, null, 2)}\n`, 'utf8')
-  renameSync(tmpPath, REMINDER_FILE)
+  try {
+    mkdirSync(REMINDER_DIR, { recursive: true })
+    writeFileSync(REMINDER_FILE, `${JSON.stringify(list, null, 2)}\n`, 'utf8')
+  }
+  catch (error) {
+    logExchange({ event: 'reminder-write-failed', error: String(error).slice(0, 120) })
+  }
 }
 
 function formatReminderAt(at: number): string {
@@ -7243,7 +7818,7 @@ function parseReminderAt(raw: string): number {
   if (relative) {
     const amount = Number(relative[1])
     const unit = relative[2].toLowerCase()
-    const unitMs = unit === 's' ? 1000 : unit === 'm' ? 60000 : unit === 'h' ? 3600000 : 200000006
+    const unitMs = unit === 's' ? 1000 : unit === 'm' ? 60000 : unit === 'h' ? 3600000 : 86400000
     return Date.now() + amount * unitMs
   }
   const clock = /^(\d{1,2}):(\d{2})$/.exec(text)
@@ -7298,12 +7873,10 @@ const TOOL_RISK: Record<string, RiskLevel> = {
   qq_search_history: 'read',
   qq_recent_history: 'read',
   qq_recall_memory: 'read',
-  // FIX-01-I: `qq_get_unread` drains unread queue, `qq_read_engineer` advances read cursor,
-  // and `qq_list_events` prunes/saves expired events — classify honestly as state-mutating (`write`).
-  qq_get_unread: 'write',
+  qq_get_unread: 'read',
   qq_list_stickers: 'read',
   qq_recall_image: 'read',
-  qq_read_engineer: 'write',
+  qq_read_engineer: 'read',
   engineer_pending: 'read',
   reminder_list: 'read',
   farm_status: 'read',
@@ -7312,7 +7885,7 @@ const TOOL_RISK: Record<string, RiskLevel> = {
   web_search: 'read',
   web_fetch: 'read',
   qq_tool_index: 'read',
-  qq_list_events: 'write',
+  qq_list_events: 'read',
   qq_note_event: 'write',
   qq_cancel_event: 'write',
   qq_send_message: 'write',
@@ -8032,15 +8605,10 @@ async function askOwnerTool(cfg: QqOnebotConfig, args: Record<string, unknown>):
   }
   lines.push(`（回编号或直接说；${timeoutSec} 秒内不回就算没答）`)
   try {
-    const sent = await getQqOutboundAdapter(cfg).sendOwnerNotice({
-      cfg,
-      text: lines.join('\n'),
-      origin: 'tool',
-      idempotencyKey: `ask_owner:${Date.now()}:${question.slice(0, 32)}`,
+    await obApi(cfg, 'send_private_msg', {
+      user_id: cfg.ownerId,
+      message: [{ type: 'text', data: { text: lines.join('\n') } }],
     })
-    if (sent.state !== 'sent') {
-      return { ok: false, error: `问题没发出去（${sent.state}:${sent.reasonCode}）` }
-    }
   }
   catch (error) {
     return { ok: false, error: `问题没发出去：${String(error).slice(0, 120)}` }
@@ -8112,18 +8680,8 @@ async function handleOwnerHabitCheckIn(convo: Convo, cfg: QqOnebotConfig, rawTex
   writeDailyHabits(habits)
   const replyText = replies.join('\n')
   try {
-    const sent = await getQqOutboundAdapter(cfg).sendOwnerNotice({
-      cfg,
-      text: replyText,
-      origin: 'reply',
-      idempotencyKey: `habit_ack:${convo.key}:${now}:${replyText.slice(0, 24)}`,
-    })
-    if (sent.state === 'sent') {
-      rememberSelfLine(convo, cfg, replyText)
-    }
-    else {
-      logExchange({ event: 'habit-reply-failed', error: `${sent.state}:${sent.reasonCode}` })
-    }
+    await obApi(cfg, 'send_private_msg', { user_id: cfg.ownerId, message: [{ type: 'text', data: { text: replyText } }] })
+    rememberSelfLine(convo, cfg, replyText)
   }
   catch (error) {
     logExchange({ event: 'habit-reply-failed', error: String(error).slice(0, 120) })
@@ -8135,54 +8693,27 @@ async function habitTick(cfg: QqOnebotConfig): Promise<void> {
   const habits = readDailyHabits()
   if (!habits.length) return
   const now = Date.now()
-  // FIX-02-D: Reuse Asia/Shanghai date calculation matching evaluateHabitTick() in qq-habits.ts.
-  const shanghaiDayKey = shanghaiDateAndMinutes(now).date
-  const legacyUtcDayKey = new Date(now).toISOString().slice(0, 10)
-  const gw = getQqOutboundAdapter(cfg).gateway
   let dirty = false
   for (let i = 0; i < habits.length; i++) {
     const decision = evaluateHabitTick(habits[i], now)
-    if (decision.action === 'none') {
-      if (JSON.stringify(decision.updatedHabit) !== JSON.stringify(habits[i])) {
-        habits[i] = decision.updatedHabit
-        dirty = true
-      }
-      continue
-    }
-    const h = habits[i]
-    const scheduledSlot = decision.action === 'light'
-      ? `light:${String(decision.lightTime ?? '').trim()}`
-      : `strict:${decision.pingNumber ?? 0}`
-    const occKey = `habit:${h.id}:${shanghaiDayKey}:${scheduledSlot}`
-    const legacyOccKey = `habit:${h.id}:${decision.action}:${decision.pingNumber ?? 0}:${legacyUtcDayKey}`
-    // FIX-01-F / FIX-02-D: Query Gateway as authority (including legacy UTC key for upgrade-day dedup).
-    const existing = gw.getRecordByIdempotencyKey(occKey) ?? gw.getRecordByIdempotencyKey(legacyOccKey)
-    if (existing?.state === 'sent') {
+    if (JSON.stringify(decision.updatedHabit) !== JSON.stringify(habits[i])) {
       habits[i] = decision.updatedHabit
       dirty = true
-      logExchange({ event: 'habit-reconciled-sent', id: h.id, key: occKey })
-      continue
     }
-    if (existing?.state === 'unknown' || existing?.state === 'queued' || existing?.state === 'sending' || existing?.state === 'recovery_blocked') {
-      logExchange({ event: 'habit-pending-reconcile', id: h.id, state: existing.state, key: occKey })
-      continue
-    }
+    if (decision.action === 'none') continue
+    const h = habits[i]
     const text = formatHabitReminderMessage(h, decision.action, decision.pingNumber)
     try {
+      const action = h.convoType === 'group' ? 'send_group_msg' : 'send_private_msg'
+      const body = h.convoType === 'group'
+        ? { group_id: h.convoId, message: [{ type: 'text', data: { text } }] }
+        : { user_id: h.convoId, message: [{ type: 'text', data: { text } }] }
+      await obApi(cfg, action, body)
       const targetConvo = getConvo(h.convoType, h.convoId)
-      await sendSegmentsViaGateway(
-        targetConvo,
-        cfg,
-        [{ type: 'text', data: { text } }],
-        { origin: 'reminder', kind: 'text', idempotencyKey: occKey },
-      )
-      habits[i] = decision.updatedHabit
-      dirty = true
       rememberSelfLine(targetConvo, cfg, text)
       logExchange({ event: 'habit-fired', id: h.id, action: decision.action, pingNumber: decision.pingNumber ?? null, streak: h.streak, preview: text.slice(0, 100) })
     }
     catch (error) {
-      // Do NOT advance habit state on failed/unknown send (FIX-01-F).
       logExchange({ event: 'habit-send-failed', id: h.id, error: String(error).slice(0, 120) })
     }
   }
@@ -8197,54 +8728,21 @@ async function reminderTick(): Promise<void> {
   const list = readReminders()
   const due = list.filter(item => !item.firedAt && item.at <= Date.now())
   if (!due.length) return
-  const gw = getQqOutboundAdapter(cfg).gateway
-  let changed = false
   for (const item of due) {
-    const occKey = `reminder:${item.id ?? item.convoKey}:${item.at}`
-    // FIX-01-F: Gateway is authoritative for whether this reminder occurrence already sent.
-    const existing = gw.getRecordByIdempotencyKey(occKey)
-    if (existing?.state === 'sent') {
-      item.firedAt = existing.receipt?.acceptedAt ?? Date.now()
-      changed = true
-      logExchange({ event: 'reminder-reconciled-sent', convo: item.convoKey, key: occKey })
-      continue
-    }
-    if (existing?.state === 'unknown' || existing?.state === 'queued' || existing?.state === 'sending' || existing?.state === 'recovery_blocked') {
-      // Never blindly re-send or falsely stamp `firedAt` when delivery outcome is uncertain.
-      logExchange({ event: 'reminder-pending-reconcile', convo: item.convoKey, state: existing.state, key: occKey })
-      continue
-    }
-    if (existing?.state === 'denied') {
-      logExchange({ event: 'reminder-denied', convo: item.convoKey, reason: existing.reasonCode })
-      continue
-    }
     try {
-      const targetConvo = { key: item.convoKey, type: item.convoType, id: item.convoId }
+      const action = item.convoType === 'group' ? 'send_group_msg' : 'send_private_msg'
       const message = [{ type: 'text', data: { text: `⏰ 提醒你：${item.text}` } }]
-      await sendSegmentsViaGateway(
-        targetConvo,
-        cfg,
-        message,
-        { origin: 'reminder', kind: 'text', idempotencyKey: occKey },
-      )
+      const body = item.convoType === 'group' ? { group_id: item.convoId, message } : { user_id: item.convoId, message }
+      await obApi(cfg, action, body)
       item.firedAt = Date.now()
-      changed = true
       logExchange({ event: 'reminder-fired', convo: item.convoKey, text: item.text.slice(0, 80) })
     }
     catch (error) {
-      // FIX-01-F: Do NOT falsely stamp `firedAt` when send failed or outcome is unknown.
+      item.firedAt = Date.now()
       logExchange({ event: 'reminder-failed', convo: item.convoKey, error: String(error).slice(0, 120) })
     }
   }
-  if (changed) {
-    try {
-      writeReminders(list)
-    }
-    catch (error) {
-      logExchange({ event: 'reminder-write-failed', error: String(error).slice(0, 120) })
-      throw error
-    }
-  }
+  writeReminders(list)
 }
 
 // ---------------------------------------------------------------------------
@@ -8588,6 +9086,8 @@ export function createQqOnebotService(options: { farmControl?: QqFarmControl } =
     if (!watchdogTimer) {
       watchdogTimer = setInterval(() => {
         if (stopped) return
+        writeWsHealth(Boolean(ws && ws.readyState === WebSocket.OPEN))
+        try { const live = getConfig(); if (identityOk && live.enable && !live.quietAll) observeTick(live) } catch (error) { logExchange({ event: "observe-tick-error", error: String(error).slice(0, 120) }) }
         void runCommandSelfTest()
         void runCompactSelfTest(getConfig())
         void runImageSelfTest(getConfig())
@@ -8621,6 +9121,7 @@ export function createQqOnebotService(options: { farmControl?: QqFarmControl } =
       if (stopped) return
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
       closeWsQuietly()
+      writeWsHealth(false)
       const cfg = getConfig()
       if (cfg.enable && cfg.wsUrl) {
         void verifyIdentity(cfg)
@@ -8658,14 +9159,11 @@ export function createQqOnebotService(options: { farmControl?: QqFarmControl } =
       waiters.clear()
       for (const c of convos.values()) if (c.timer) { clearTimeout(c.timer); c.timer = null }
       closeWsQuietly()
+      writeWsHealth(false)
       if (qqGovernanceAdapterInstance) {
         const inst = qqGovernanceAdapterInstance
         qqGovernanceAdapterInstance = null
         void inst.close()
-      }
-      if (qqOutboundAdapterInstance) {
-        qqOutboundAdapterInstance.gateway.releaseLock()
-        qqOutboundAdapterInstance = null
       }
       logExchange({ event: 'stop' })
     },

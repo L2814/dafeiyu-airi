@@ -290,4 +290,98 @@ describe('OneBot face metadata', () => {
 
     expect(normalizeAutoCollectedStickerDesc('经典的“憨笑”表情包：一只熊猫眯眼咧嘴憨笑，常用来表达傻笑')).toBe('“憨笑”表情包：一只熊猫眯眼咧嘴憨笑')
   })
+
+  it('distinguishes nuanced moods (得意/高傲/不屑/暗爽/嘴硬/心虚) and prevents cross-mood or negation mis-selection', async () => {
+    const {
+      pickStickerCandidate,
+      pickStickerCandidateResilient,
+      inferCompanionStickerHint,
+    } = await import('./qq-face-metadata')
+
+    const nuancedPool = [
+      { id: 'smug', md5: '1', url: 'https://gchat.qpic.cn/smug', desc: '少女双手叉腰，神气洋洋地坏笑', uses: 0, at: 0 },
+      { id: 'haughty', md5: '2', url: 'https://gchat.qpic.cn/haughty', desc: '猫耳女孩仰头抱胸，傲慢高冷地俯视', uses: 0, at: 0 },
+      { id: 'disdain', md5: '3', url: 'https://gchat.qpic.cn/disdain', desc: '白发少女冷笑翻白眼，满脸鄙视嫌弃', uses: 0, at: 0 },
+      { id: 'secretJoy', md5: '4', url: 'https://gchat.qpic.cn/joy', desc: '小猫咪捂嘴偷笑，眼里写满窃喜憋笑', uses: 0, at: 0 },
+      { id: 'tsundere', md5: '5', url: 'https://gchat.qpic.cn/tsun', desc: '白发少女鼓脸扭头撇嘴，一脸傲娇别扭', uses: 0, at: 0 },
+      { id: 'guilty', md5: '6', url: 'https://gchat.qpic.cn/guilty', desc: '小鲸鱼流冷汗移开视线吹口哨，眼神躲闪尴尬', uses: 0, at: 0 },
+      { id: 'happy', md5: '7', url: 'https://gchat.qpic.cn/happy', desc: '猫耳少女眯眼吐舌比耶，超级开心卖萌', uses: 0, at: 0 },
+      { id: 'sad', md5: '8', url: 'https://gchat.qpic.cn/sad', desc: '白发少女眼眶含泪，委屈巴巴地大哭', uses: 0, at: 0 },
+    ]
+
+    expect(pickStickerCandidate(nuancedPool, '得意').id).toBe('smug')
+    expect(pickStickerCandidate(nuancedPool, '嘚瑟').id).toBe('smug')
+    expect(pickStickerCandidate(nuancedPool, '高傲').id).toBe('haughty')
+    expect(pickStickerCandidate(nuancedPool, '傲慢').id).toBe('haughty')
+    expect(pickStickerCandidate(nuancedPool, '不屑').id).toBe('disdain')
+    expect(pickStickerCandidate(nuancedPool, '翻白眼').id).toBe('disdain')
+    expect(pickStickerCandidate(nuancedPool, '暗爽').id).toBe('secretJoy')
+    expect(pickStickerCandidate(nuancedPool, '憋笑').id).toBe('secretJoy')
+    expect(pickStickerCandidate(nuancedPool, '嘴硬').id).toBe('tsundere')
+    expect(pickStickerCandidate(nuancedPool, '傲娇').id).toBe('tsundere')
+    expect(pickStickerCandidate(nuancedPool, '心虚').id).toBe('guilty')
+    expect(pickStickerCandidate(nuancedPool, '吹口哨').id).toBe('guilty')
+
+    // Shared visual gestures with conflicting moods must be rejected rather than mis-selected
+    expect(() => pickStickerCandidate(
+      [{ id: 'x1', md5: 'x1', url: 'https://gchat.qpic.cn/x1', desc: '小猫咪双手抱胸，委屈巴巴地流泪' }],
+      '高傲',
+    )).toThrow('没有匹配这个 hint')
+    expect(pickStickerCandidateResilient(
+      [{ id: 'x1', md5: 'x1', url: 'https://gchat.qpic.cn/x1', desc: '小猫咪双手抱胸，委屈巴巴地流泪' }],
+      '高傲',
+    )).toBeNull()
+    expect(pickStickerCandidateResilient(
+      [{ id: 'x2', md5: 'x2', url: 'https://gchat.qpic.cn/x2', desc: '少女叉腰得意洋洋地装傻大笑' }],
+      '心虚',
+    )).toBeNull()
+    expect(pickStickerCandidateResilient(
+      [{ id: 'x3', md5: 'x3', url: 'https://gchat.qpic.cn/x3', desc: '少女鼓脸大哭，委屈流泪' }],
+      '嘴硬',
+    )).toBeNull()
+    expect(pickStickerCandidateResilient(
+      [{ id: 'x4', md5: 'x4', url: 'https://gchat.qpic.cn/x4', desc: '白发少女抱胸鼓脸，害羞卖萌' }],
+      '不屑',
+    )).toBeNull()
+    expect(pickStickerCandidateResilient(
+      [{ id: 'x5', md5: 'x5', url: 'https://gchat.qpic.cn/x5', desc: '白发少女冷笑翻白眼，一脸不屑' }],
+      '暗爽',
+    )).toBeNull()
+
+    // Negation polarity and filler bigrams must not trigger opposite/unrelated stickers
+    const negationPool = [
+      { id: 'unhappy', md5: 'u1', url: 'https://gchat.qpic.cn/u1', desc: '白发少女一点都不开心，撇嘴委屈' },
+      { id: 'joyful', md5: 'u2', url: 'https://gchat.qpic.cn/u2', desc: '猫耳少女眯眼吐舌，开心卖萌' },
+    ]
+    expect(pickStickerCandidate(negationPool, '开心').id).toBe('joyful')
+    expect(pickStickerCandidate(negationPool, '不开心').id).toBe('unhappy')
+    expect(pickStickerCandidateResilient([negationPool[0]], '开心')).toBeNull()
+    expect(pickStickerCandidateResilient([negationPool[1]], '不开心')).toBeNull()
+    expect(pickStickerCandidateResilient(
+      [{ id: 'hotpot', md5: 'h1', url: 'https://gchat.qpic.cn/h1', desc: '表面冷静其实想吃火锅' }],
+      '表面高傲其实心虚',
+    )).toBeNull()
+
+    // Resilient fallback resolves indirect phrasing cleanly and drops when absent
+    expect(pickStickerCandidateResilient(nuancedPool, '被拆穿了')?.id).toBe('guilty')
+    expect(pickStickerCandidateResilient([nuancedPool[6], nuancedPool[7]], '高傲')).toBeNull()
+    expect(pickStickerCandidateResilient([nuancedPool[6], nuancedPool[7]], '心虚')).toBeNull()
+
+    const resting = [{ id: 'rest', md5: 'z', url: 'https://example.com/rest', desc: '抱胸开摆，放弃抵抗' }]
+    expect(pickStickerCandidateResilient(resting, '高傲')).toBeNull()
+    expect(pickStickerCandidateResilient([{ ...resting[0], desc: '仰头大笑' }], '高傲')).toBeNull()
+    expect(pickStickerCandidateResilient(resting, '嘴硬')).toBeNull()
+    expect(pickStickerCandidateResilient([{ ...resting[0], desc: '面无表情地退群' }], '高傲')).toBeNull()
+
+    // Nuanced companion hint inference without false positives on neutral/technical text
+    expect(inferCompanionStickerHint('早猜到了，本鱼叉腰厉害吧 [得意]')).toBe('得意 神气 叉腰 骄傲')
+    expect(inferCompanionStickerHint('哼，本小姐可是最优雅的 [傲慢]')).toBe('高傲 傲慢 高冷 仰头')
+    expect(inferCompanionStickerHint('切，就这？懒得理你 [白眼]')).toBe('不屑 鄙视 嫌弃 白眼')
+    expect(inferCompanionStickerHint('憋不住笑了，心里乐开花 [偷笑]')).toBe('暗爽 偷笑 窃喜 憋笑')
+    expect(inferCompanionStickerHint('才不是担心你呢，本鱼只是刚好路过哼')).toBe('嘴硬 傲娇 鼓脸 扭头')
+    expect(inferCompanionStickerHint('（默默移开视线吹口哨）绝对不是我干的')).toBe('心虚 移开视线 吹口哨 冷汗')
+    expect(inferCompanionStickerHint('一切，都会顺利的')).toBeNull()
+    expect(inferCompanionStickerHint('哪有现成的文档链接')).toBeNull()
+    expect(inferCompanionStickerHint('Unity Shader 编译失败报错了？')).toBeNull()
+  })
 })

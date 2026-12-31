@@ -94,7 +94,6 @@ describe('Phase F Round 4A — full QQ message-entry E2E, SSRF, canary & HMAC ha
   beforeEach(async () => {
     prevMode = process.env.AIRI_QQ_GOVERNANCE_MODE
     process.env.AIRI_QQ_GOVERNANCE_MODE = 'enforced'
-    process.env.AIRI_QQ_ALLOW_STORE_INIT = '1'
     fixture.tempRoot = makeTempDir('airi-qq-e2e-')
     writeFileSync(join(fixture.tempRoot, 'config.json'), JSON.stringify(fixture.config), 'utf8')
     mkdirSync(join(fixture.tempRoot, 'headless-data'), { recursive: true })
@@ -166,8 +165,8 @@ describe('Phase F Round 4A — full QQ message-entry E2E, SSRF, canary & HMAC ha
   it('covers all 56 QQ tools in the migration manifest including okm_* and cwagent_*', () => {
     const summary = summarizeQqToolMigration()
     expect(summary.total).toBe(56)
-    expect(summary.counts.governed).toBe(14)
-    expect(summary.counts.legacy_restricted).toBe(42)
+    expect(summary.counts.governed).toBe(6)
+    expect(summary.counts.legacy_restricted).toBe(50)
     expect(summary.counts.shadow_only).toBe(0)
     expect(summary.counts.blocked).toBe(0)
   })
@@ -273,6 +272,43 @@ describe('Phase F Round 4A — full QQ message-entry E2E, SSRF, canary & HMAC ha
     await vi.runOnlyPendingTimersAsync()
     const exLog = readFileSync(join(fixture.tempRoot, 'qq-exchanges.jsonl'), 'utf8')
     expect(exLog).toContain('perm-denied')
+  })
+
+  it.each([[true, false], [false, false], [true, true]])('checks delivery (%s) and restraint (%s) before reacting', async (success, restrained) => {
+    scriptedReplies = [
+      { role: 'assistant', content: JSON.stringify({ reply: true, urgency: 2, reason: 'at-bot', restrained }) },
+      { role: 'assistant', content: '还挺？\n这个还字你再想想' },
+    ]
+    const previous = globalThis.fetch
+    const intents: unknown[] = []
+    let sawPersona = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/chat/completions') && String(init?.body).includes('有自己的审美和判断')) sawPersona = true
+      if (String(url).endsWith('/milltina/intent'))
+        intents.push(JSON.parse(String(init?.body)))
+      if (!success && String(url).includes('/send_group_msg'))
+        return Response.json({ retcode: 1, status: 'failed' })
+      return previous(url, init)
+    }))
+    FakeSocket.latest.onmessage?.({
+      data: JSON.stringify({
+        post_type: 'message',
+        message_type: 'group',
+        group_id: GROUP_ID,
+        user_id: MEMBER_ID,
+        message_id: 42,
+        raw_message: '@bot 你还挺聪明的',
+        message: [
+          { type: 'at', data: { qq: String(SELF_ID) } },
+          { type: 'text', data: { text: ' 你还挺聪明的' } },
+        ],
+        sender: { nickname: 'Member' },
+      }),
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sawPersona).toBe(true)
+    expect(sends).toHaveLength(success ? (restrained ? 1 : 2) : 0)
+    expect(intents).toEqual(success && !restrained ? [{ source: 'qq', intent: 'smirk', anchor: 'right' }] : [])
   })
 
   it('supports four-state canary switch without double-executing tools in shadow/owner_canary modes', async () => {

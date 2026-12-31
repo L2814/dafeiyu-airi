@@ -35,7 +35,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # --------------------------------------------------------------------------- paths
-$AirRoot = 'E:\airi'
+$AirRoot = 'E:\AI\airi'
 $Ws = 'C:\Users\PC\Documents\deepseek-harness\default-workspace'
 $StateDir = Join-Path $AirRoot 'tools\.state-test'
 $StateFile = Join-Path $StateDir 'lifecycle.json'
@@ -50,10 +50,10 @@ if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -
 
 $Node = 'C:\Program Files\nodejs\node.exe'
 $Python = 'C:\Users\PC\AppData\Local\Programs\Python\Python310\python.exe'
-$GsPython = 'E:\qqtools\venv310\Scripts\python.exe'
-$CompanionDir = 'E:\airi\apps\companion'
+$GsPython = 'E:\AI\qqtools\venv310\Scripts\python.exe'
+$CompanionDir = 'E:\AI\airi\apps\companion'
 $Electron = Join-Path $CompanionDir 'node_modules\electron\dist\electron.exe'
-$BrainDir = 'E:\airi\apps\stage-tamagotchi\resources\oc-brain'
+$BrainDir = 'E:\AI\airi\apps\stage-tamagotchi\resources\oc-brain'
 $Oc2apiDir = 'C:\tmp\oc2api\opencode2api_v1.5.1_windows_amd64'
 $Wb2apiDir = Join-Path $Ws '_wb\wb2api'
 
@@ -66,7 +66,7 @@ function Write-Log {
 }
 
 # Engine pointer --------------------------------------------------------------
-# The @opencode/sdk copy bundled under E:\airi\node_modules is a dangling pnpm path on
+# The @opencode/sdk copy bundled under E:\AI\airi\node_modules is a dangling pnpm path on
 # this machine, so oc-brain dies with ERR_MODULE_NOT_FOUND unless it is pointed at a real
 # checkout. tools\oc-engine.ps1 records the active one in current.txt (line 1 = version,
 # line 2 = path); start-companion.ps1 did the same thing. Empty => let oc-brain decide.
@@ -111,7 +111,7 @@ $Patterns = @{
 # these roots may be reaped; anything under the harness/editor trees is never touched.
 # A process is a candidate when ANY of its paths (exe or script argument) is allowed and
 # NONE of them is denied.
-$AllowRoots = @('E:\airi\', 'E:\qqtools\', 'C:\tmp\oc2api\')
+$AllowRoots = @('E:\AI\airi\', 'E:\AI\qqtools\', 'C:\tmp\oc2api\')
 $AllowExact = @(
   (Join-Path $Ws 'sapi-tts-server.mjs'),
   (Join-Path $Ws 'stt-server.py'),
@@ -325,7 +325,7 @@ function Test-UnderRoot {
   param([string]$Path, [string]$Root)
   if (-not $Path) { return $false }
   if (-not [System.IO.Path]::IsPathRooted($Path)) { return $false }
-  # Normalize so E:\airi\..\airi-evil cannot pass a prefix test.
+  # Normalize so E:\AI\airi\..\airi-evil cannot pass a prefix test.
   try { $Path = [System.IO.Path]::GetFullPath($Path) } catch { return $false }
   try { $Root = [System.IO.Path]::GetFullPath($Root) } catch { return $false }
   if ($Root.EndsWith('\')) { return $Path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) }

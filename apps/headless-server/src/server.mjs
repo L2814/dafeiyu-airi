@@ -1,3 +1,5 @@
+import { createDiagnosticQueue } from './agent-core/diagnostic-queue.mjs'
+import { inspectDesktop } from './agent-core/diagnostics.mjs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -251,6 +253,7 @@ export async function createHeadlessServer(envOverride) {
     : new HeadlessEngine(cfg, { mcpHandler, broadcast })
   conductor = createConductorManager(cfg, { engine, mcpHandler, broadcast })
   engine.setConductor?.(conductor)
+  const diagnosticQueue = createDiagnosticQueue(join(cfg.dataDir, 'diagnostic-tasks.json'), { engine, mcpHandler, conductor })
   qqClient = createHeadlessQqClient(cfg, engine, envOverride || process.env)
   xiaoaiVoiceLoop = createXiaoaiVoiceLoop(cfg, {
     xiaoaiController,
@@ -674,6 +677,7 @@ export async function createHeadlessServer(envOverride) {
           category: body.category || 'directive',
           message: String(body.message || ''),
         })
+        if (saved?.ok === false) return json(res, 502, { ok: false, localSaved: true, busId: saved.id }, req)
         return json(res, 200, { ok: true, busId: saved?.id })
       }
       if (pathname === '/conductor/workers' && req.method === 'GET') {
@@ -686,6 +690,7 @@ export async function createHeadlessServer(envOverride) {
         const body = await readJsonBody(req)
         try {
           const worker = await conductor.dispatch(body)
+          if (worker.status === 'failed') return json(res, 502, { ok: false, worker }, req)
           return json(res, 200, { ok: true, worker })
         }
         catch (err) {
@@ -767,8 +772,41 @@ export async function createHeadlessServer(envOverride) {
           return json(res, 403, { ok: false, error: 'step_endpoint_disabled' }, req)
         }
 
+        if (pathname.startsWith('/tasks/collab/')) {
+          const key = pathname.slice('/tasks/collab/'.length)
+          const body = req.method === 'POST' ? await readJsonBody(req) : null
+          try {
+            const { route } = await import('file:///E:/AI/DaFeiYuRuntime/A8/route.mjs')
+            const [status, result] = route(req.method, key, body)
+            return json(res, status, result, req)
+          }
+          catch {
+            return json(res, 503, { ok: false, error: 'collab_unavailable' }, req)
+          }
+        }
+
         if (!engine?.taskStore) return json(res, 503, { ok: false, error: 'task_store_unavailable' }, req)
 
+        if (pathname.startsWith('/tasks/diagnostics/jobs/')) {
+          const key = pathname.slice('/tasks/diagnostics/jobs/'.length)
+          const body = req.method === 'POST' ? await readJsonBody(req) : null
+          try {
+            const [status, value] = await diagnosticQueue.handle(req.method, key, body)
+            return json(res, status, value, req)
+          }
+          catch {
+            return json(res, 503, { ok: false, error: 'diagnostic_unavailable' }, req)
+          }
+        }
+        if (req.method === 'GET' && ['/tasks/diagnostics/check', '/tasks/diagnostics/report'].includes(pathname)) {
+          try {
+            const summary = await inspectDesktop(pathname.split('/').at(-1), { engine, mcpHandler, conductor })
+            return json(res, 200, summary, req)
+          }
+          catch {
+            return json(res, 503, { ok: false, error: 'diagnostic_failed' }, req)
+          }
+        }
         if (pathname === '/tasks' && req.method === 'GET') {
           const state = url.searchParams.get('state') || undefined
           const rows = engine.taskStore.listTasks(state ? { state } : {}).slice(-50).map(t => ({
@@ -1274,6 +1312,7 @@ export async function createHeadlessServer(envOverride) {
 
   let stopScheduler = null
 
+  let stopA7
   async function start() {
     cfg.detectedCompat = await detectLocalDesktopCompat(envOverride || process.env)
     await new Promise((resolveListen, rejectListen) => {
@@ -1286,14 +1325,22 @@ export async function createHeadlessServer(envOverride) {
     engine.setListenPort(actualPort)
     xiaoaiVoiceLoop.start()
     await engine.init()
+    try { diagnosticQueue.start() }
+    catch { console.warn('[diagnostics] Queue unavailable. Check the saved task file.') }
     stopScheduler = startHeadlessScheduler(cfg, { onBroadcast: broadcast })
+    if (actualPort === 18810 && process.platform === 'win32') {
+      try { stopA7 = (await import('file:///E:/AI/DaFeiYuRuntime/A8/watch.mjs')).watch() }
+      catch { console.warn('A7 monitor unavailable') }
+    }
     qqClient.start()
     return { port: actualPort, host: cfg.host, cfg, engineInfo: engine.getInfo() }
   }
 
   async function stop() {
+    stopA7?.()
     xiaoaiVoiceLoop.stop()
     qqClient.stop()
+    await diagnosticQueue.drain()
     conductor.dispose()
     gamesController.dispose?.()
     await xiaoaiController.dispose?.()

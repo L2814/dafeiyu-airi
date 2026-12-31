@@ -42,6 +42,10 @@ export interface ProactiveEvent {
   /** Set after a silent or failed attempt; the next attempt waits until then. */
   nextAttemptAt?: number
   source?: string
+  /** Who this event is actually ABOUT (prevents attributing friend B's exam to the owner). */
+  subjectActor?: string
+  /** Who originally mentioned it (`private:<uid>` or `group:<gid>:<uid>` or display token). */
+  speakerActor?: string
 }
 
 export interface ProactiveEventInput {
@@ -52,6 +56,8 @@ export interface ProactiveEventInput {
   now?: number
   ttlMs?: number
   source?: string
+  subjectActor?: string
+  speakerActor?: string
 }
 
 /** Parse an ISO 8601 string or epoch milliseconds (seconds are accepted too). Returns null when invalid. */
@@ -101,6 +107,8 @@ function normalizeEvent(raw: unknown): ProactiveEvent | null {
   }
   if (nextAttemptAt != null) event.nextAttemptAt = nextAttemptAt
   if (typeof row.source === 'string' && row.source.trim()) event.source = row.source.trim().slice(0, 60)
+  if (typeof row.subjectActor === 'string' && row.subjectActor.trim()) event.subjectActor = row.subjectActor.trim().slice(0, 64)
+  if (typeof row.speakerActor === 'string' && row.speakerActor.trim()) event.speakerActor = row.speakerActor.trim().slice(0, 64)
   return event
 }
 
@@ -216,6 +224,8 @@ export function addProactiveEvent(events: ProactiveEvent[], input: ProactiveEven
     createdAt: now,
   }
   if (input.source) event.source = String(input.source).slice(0, 60)
+  if (typeof input.subjectActor === 'string' && input.subjectActor.trim()) event.subjectActor = input.subjectActor.trim().slice(0, 64)
+  if (typeof input.speakerActor === 'string' && input.speakerActor.trim()) event.speakerActor = input.speakerActor.trim().slice(0, 64)
   return { events: [...events, event], event }
 }
 
@@ -283,6 +293,8 @@ export interface ProactiveEventSummary {
   expiresAt: number
   status: ProactiveEventStatus
   attempts: number
+  subjectActor?: string
+  speakerActor?: string
 }
 
 export function listProactiveEvents(events: ProactiveEvent[], opts: { convoKey?: string, includeAll?: boolean, limit?: number } = {}): ProactiveEventSummary[] {
@@ -292,5 +304,15 @@ export function listProactiveEvents(events: ProactiveEvent[], opts: { convoKey?:
     .filter(e => opts.includeAll || e.status === 'pending')
     .sort((a, b) => a.dueAt - b.dueAt || a.createdAt - b.createdAt)
     .slice(0, limit)
-    .map(e => ({ id: e.id, convoKey: e.convoKey, text: e.text, dueAt: e.dueAt, expiresAt: e.expiresAt, status: e.status, attempts: e.attempts }))
+    .map(e => ({
+      id: e.id,
+      convoKey: e.convoKey,
+      text: e.text,
+      dueAt: e.dueAt,
+      expiresAt: e.expiresAt,
+      status: e.status,
+      attempts: e.attempts,
+      ...(e.subjectActor ? { subjectActor: e.subjectActor } : {}),
+      ...(e.speakerActor ? { speakerActor: e.speakerActor } : {}),
+    }))
 }

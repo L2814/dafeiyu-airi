@@ -292,7 +292,7 @@ export function registerWindowShell(api: IpcApi) {
     // not when the desktop pet window calls mainPageMounted on boot.
     const window = win()
     const sender = senderWebContents(ipcOptions)
-    if (window && sender === window.webContents && !window.isVisible())
+    if (process.env.AIRI_BACKGROUND_RECOVERY !== '1' && window && sender === window.webContents && !window.isVisible())
       window.show()
     return { ok: true }
   })

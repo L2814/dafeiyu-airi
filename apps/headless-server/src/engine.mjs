@@ -1,3 +1,4 @@
+import { sdkOutcome, checkToolOutcome } from './agent-core/outcome.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire, register } from 'node:module'
@@ -226,7 +227,7 @@ export async function executeGovernedLiteToolCall(engine, {
   const govResult = await executeWithGovernance(
     fnName,
     execGovCtx,
-    async () => await engine.mcpHandler.callTool(fnName, fnArgs),
+    async () => checkToolOutcome(fnName, await engine.mcpHandler.callTool(fnName, fnArgs)),
     {
       signal,
       timeoutMs,
@@ -1247,7 +1248,9 @@ export class HeadlessEngine {
             name,
             displayName: view.displayName || name,
             source: view.source || 'opencode',
-            ok: ev.type === 'session.tool.success',
+            ok: sdkOutcome({ type: ev.type, data: d }, name) === 'done',
+            outcome: sdkOutcome({ type: ev.type, data: d }, name),
+            truncated: Boolean(d.metadata?.truncated || d.part?.state?.metadata?.truncated),
             text: JSON.stringify(d.content ?? d.output ?? d.error ?? '').slice(0, 2000),
           })
         }

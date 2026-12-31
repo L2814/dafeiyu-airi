@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, Menu, nativeImage, screen, session, shell, Tray } from 'electron'
@@ -387,7 +387,8 @@ function createWindow(): BrowserWindow {
     if (!quitting && !window.isDestroyed() && mainWindowPendingInitialShow) {
       mainWindowPendingInitialShow = false
       window.setTitle(APP_WINDOW_TITLE)
-      window.show()
+      if (process.env.AIRI_BACKGROUND_RECOVERY !== '1')
+        window.show()
       syncPetWindowWithMainWindow()
     }
   }, 8000)
@@ -399,7 +400,8 @@ function createWindow(): BrowserWindow {
     }
     mainWindowPendingInitialShow = false
     window.setTitle(APP_WINDOW_TITLE)
-    window.show()
+    if (process.env.AIRI_BACKGROUND_RECOVERY !== '1')
+      window.show()
     syncPetWindowWithMainWindow()
   })
 
@@ -529,6 +531,14 @@ else {
   // The QQ bridge must stop explicitly: it holds a websocket and several timers, and
   // a hard process exit would leave the OneBot side thinking it is still connected.
   app.on('will-quit', () => {
+    try {
+      if (process.env.AIRI_QUIT_RECEIPT)
+        writeFileSync(process.env.AIRI_QUIT_RECEIPT, JSON.stringify({ pid: process.pid, at: Date.now() }))
+    }
+    catch (error) {
+      console.warn('Cannot record companion quit', error)
+    }
+
     destroyPetWindow()
     disposeCompanionBrain()
     void disposeVrcLibrary()

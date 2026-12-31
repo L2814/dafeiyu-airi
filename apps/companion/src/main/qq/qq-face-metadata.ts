@@ -241,47 +241,216 @@ function safeMediaRef(value: unknown): string | null {
   return null
 }
 
+const STOP_CJK_BIGRAMS = new Set([
+  '一脸', '有点', '有些', '其实', '表面', '一点', '一下', '一个', '一只',
+  '不是', '没有', '怎么', '什么', '真的', '完全', '超级', '非常', '觉得',
+  '已经', '就是', '还是', '但是', '然后', '这个', '那个', '自己', '别人',
+  '好像', '仿佛', '似乎', '这里', '那里', '这样', '那样', '因为',
+  '所以', '虽然', '不过', '如果', '只是', '居然', '竟然', '简直', '真是',
+])
+
+const NEGATION_PREFIX_RE = /^[不没别非]/
+const NEGATION_CHAR_RE = /[不没别非]/
+
 function cjkBigrams(text: string): string[] {
   const grams = new Set<string>()
   for (const chunk of text.match(/[\u4e00-\u9fff]{2,}/g) ?? []) {
-    for (let i = 0; i < chunk.length - 1; i++) grams.add(chunk.slice(i, i + 2))
+    for (let i = 0; i < chunk.length - 1; i++) {
+      const gram = chunk.slice(i, i + 2)
+      if (STOP_CJK_BIGRAMS.has(gram)) continue
+      if (i > 0 && NEGATION_CHAR_RE.test(chunk[i - 1]) && !NEGATION_PREFIX_RE.test(gram)) continue
+      grams.add(gram)
+    }
   }
   return [...grams]
 }
 
-const STICKER_HINT_SYNONYMS: Record<string, string[]> = {
-  吃瓜: ['围观', '看戏', '偷看'],
-  无语: ['不屑', '无奈', '装傻', '沉默', '怎么会这样'],
-  开心: ['兴奋', '吐舌', '比耶', '摇尾巴', '可爱'],
-  高兴: ['兴奋', '吐舌', '比耶', '摇尾巴'],
-  疑惑: ['困惑', '茫然', '懵逼', '问号', '装傻'],
-  问号: ['困惑', '茫然', '懵逼', '怎么会这样'],
-  撒娇: ['贴贴', '讨抱抱', '求抱抱', '摇尾巴', '害羞', '委屈'],
-  贴贴: ['撒娇', '亲昵', '抱抱', '搂'],
-  摸鱼: ['开摆', '躺', '装睡', '困倦'],
-  开摆: ['摸鱼', '装睡', '困倦'],
-  困: ['装睡', '困倦', '睡觉', '打哈欠'],
-  累: ['cpu', '挣扎', '困倦', '好累'],
-  卡: ['cpu', '怎么会这样', '懵逼'],
-  惊讶: ['震惊', '怎么会这样', '慌张', '懵逼'],
-  安慰: ['抱抱', '贴贴', '乖'],
-  生气: ['不屑', '不满', '制裁', '鼓脸'],
+/** Match a term in Chinese text while rejecting negated occurrences like "不开心" for "开心". */
+function containsTermRespectingNegation(text: string, term: string): boolean {
+  if (!term) return false
+  if (NEGATION_PREFIX_RE.test(term)) return text.includes(term)
+  let from = 0
+  while (from <= text.length - term.length) {
+    const idx = text.indexOf(term, from)
+    if (idx < 0) return false
+    if (idx === 0 || !NEGATION_CHAR_RE.test(text[idx - 1])) return true
+    from = idx + 1
+  }
+  return false
 }
 
-function expandStickerSynonyms(query: string, tokens: string[]): string[] {
-  const extra = new Set<string>()
+interface MoodSynonymGroup {
+  core: string[]
+  cue?: string[]
+  conflicts?: RegExp
+}
+
+const STICKER_HINT_SYNONYMS: Record<string, MoodSynonymGroup> = {
+  吃瓜: { core: ['围观', '看戏', '偷看'] },
+  无语: { core: ['无奈', '沉默', '汗颜', '不屑', '怎么会这样'], cue: ['装傻'] },
+  开心: {
+    core: ['兴奋', '吐舌', '比耶', '摇尾巴', '可爱'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|悲伤|愤怒|发怒|崩溃|鄙视|嫌弃|不屑|不开心|不高兴|心虚)/,
+  },
+  高兴: {
+    core: ['兴奋', '吐舌', '比耶', '摇尾巴'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|悲伤|愤怒|发怒|崩溃|鄙视|嫌弃|不屑|不开心|不高兴|心虚)/,
+  },
+  不开心: {
+    core: ['难过', '委屈', '闷闷不乐', '失落'],
+    cue: ['鼓脸', '撇嘴'],
+    conflicts: /(?:(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|大笑|得意洋洋|嚣张|暗爽|窃喜|傲慢|高冷)/,
+  },
+  不高兴: {
+    core: ['不开心', '难过', '委屈', '闷闷不乐', '失落'],
+    cue: ['鼓脸', '撇嘴'],
+    conflicts: /(?:(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|大笑|得意洋洋|嚣张|暗爽|窃喜|傲慢|高冷)/,
+  },
+  疑惑: { core: ['困惑', '茫然', '懵逼', '问号'], cue: ['装傻'] },
+  问号: { core: ['困惑', '茫然', '懵逼', '怎么会这样'] },
+  撒娇: { core: ['贴贴', '讨抱抱', '求抱抱', '摇尾巴', '害羞', '委屈'] },
+  贴贴: { core: ['撒娇', '亲昵', '抱抱', '搂'] },
+  摸鱼: { core: ['开摆', '装睡', '困倦'], cue: ['躺'] },
+  开摆: { core: ['摸鱼', '装睡', '困倦'] },
+  困: { core: ['装睡', '困倦', '睡觉', '打哈欠'] },
+  累: { core: ['cpu', '挣扎', '困倦', '好累'] },
+  卡: { core: ['cpu', '怎么会这样', '懵逼'] },
+  惊讶: { core: ['震惊', '怎么会这样', '慌张', '懵逼'] },
+  安慰: { core: ['抱抱', '贴贴', '摸头'], cue: ['乖'] },
+  生气: { core: ['愤怒', '发怒', '不满', '气鼓鼓', '制裁', '不屑'], cue: ['鼓脸'] },
+
+  // Fine-grained group-chat micro-emotions (distinct core/cue tiers + conflict guards to prevent cross-mood mis-selection)
+  得意: {
+    core: ['得意洋洋', '洋洋得意', '神气', '嘚瑟', '嚣张', '沾沾自喜', '我最美'],
+    cue: ['叉腰', '骄傲', '坏笑', '哼哼'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|崩溃|心虚|移开视线|躲闪|慌张|困倦|装睡|不开心|不高兴)/,
+  },
+  嘚瑟: {
+    core: ['得意', '得意洋洋', '神气', '嚣张', '沾沾自喜'],
+    cue: ['叉腰', '骄傲', '坏笑'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|崩溃|心虚|移开视线|躲闪|慌张|困倦|装睡|不开心|不高兴)/,
+  },
+  神气: {
+    core: ['得意', '得意洋洋', '嘚瑟', '嚣张', '骄傲'],
+    cue: ['叉腰', '仰头'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|崩溃|心虚|移开视线|躲闪|慌张|困倦|装睡|不开心|不高兴)/,
+  },
+  高傲: {
+    core: ['傲慢', '高冷', '趾高气扬', '不可一世', '俯视', '居高临下', '冷哼', '轻哼', '女王范'],
+    cue: ['仰头', '抱胸', '骄傲'],
+    conflicts: /(?:委屈|讨抱抱|求抱抱|撒娇|卖萌|大哭|流泪|哭泣|慌张|心虚|移开视线|躲闪|尴尬|求饶|憨笑|吐舌|窃喜|偷笑)/,
+  },
+  傲慢: {
+    core: ['高傲', '高冷', '趾高气扬', '不可一世', '俯视', '居高临下', '冷哼'],
+    cue: ['仰头', '抱胸', '骄傲'],
+    conflicts: /(?:委屈|讨抱抱|求抱抱|撒娇|卖萌|大哭|流泪|哭泣|慌张|心虚|移开视线|躲闪|尴尬|求饶|憨笑|吐舌|窃喜|偷笑)/,
+  },
+  高冷: {
+    core: ['高傲', '傲慢', '俯视', '冷哼'],
+    cue: ['仰头', '抱胸'],
+    conflicts: /(?:委屈|讨抱抱|求抱抱|撒娇|卖萌|大哭|流泪|慌张|心虚|移开视线|尴尬|憨笑|吐舌|大笑)/,
+  },
+  不屑: {
+    core: ['鄙视', '嫌弃', '白眼', '翻白眼', '斜眼', '轻蔑', '蔑视', '嗤笑', '冷笑', '懒得理'],
+    cue: ['抱胸'],
+    conflicts: /(?:(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|卖萌|撒娇|贴贴|抱抱|比心|讨抱抱|求抱抱|委屈|大哭|流泪|害羞|暗爽|窃喜|偷笑|憨笑)/,
+  },
+  鄙视: {
+    core: ['不屑', '嫌弃', '白眼', '翻白眼', '斜眼', '轻蔑', '蔑视', '冷笑', '嗤笑'],
+    cue: ['抱胸'],
+    conflicts: /(?:(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|卖萌|撒娇|贴贴|抱抱|比心|委屈|大哭|害羞|暗爽|窃喜|憨笑)/,
+  },
+  嫌弃: {
+    core: ['不屑', '鄙视', '白眼', '翻白眼', '斜眼', '轻蔑', '懒得理'],
+    cue: ['抱胸', '撇嘴'],
+    conflicts: /(?:(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|卖萌|撒娇|贴贴|抱抱|比心|委屈|大哭|害羞|暗爽|窃喜)/,
+  },
+  暗爽: {
+    core: ['偷笑', '窃喜', '憋笑', '暗喜', '偷乐', '偷着乐', '捂嘴笑', '抿嘴笑', '暗自得意'],
+    cue: ['坏笑', '捂嘴', '嘿嘿'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|发怒|愤怒|崩溃|慌张|震惊|鄙视|嫌弃|翻白眼|不屑|高冷|傲慢|心虚|冷汗)/,
+  },
+  偷笑: {
+    core: ['暗爽', '窃喜', '憋笑', '暗喜', '偷乐', '捂嘴笑', '抿嘴笑'],
+    cue: ['坏笑', '捂嘴'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|发怒|愤怒|崩溃|慌张|震惊|鄙视|嫌弃|翻白眼|高冷|傲慢|心虚)/,
+  },
+  憋笑: {
+    core: ['暗爽', '偷笑', '窃喜', '暗喜', '捂嘴笑', '抿嘴笑'],
+    cue: ['捂嘴', '坏笑'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|发怒|愤怒|崩溃|慌张|震惊|鄙视|嫌弃|翻白眼|高冷|傲慢|心虚)/,
+  },
+  窃喜: {
+    core: ['暗爽', '偷笑', '憋笑', '暗喜', '偷乐', '偷着乐', '暗自得意'],
+    cue: ['坏笑', '捂嘴'],
+    conflicts: /(?:委屈|大哭|流泪|哭泣|难过|发怒|愤怒|崩溃|慌张|震惊|鄙视|嫌弃|翻白眼|高冷|傲慢|心虚)/,
+  },
+  嘴硬: {
+    core: ['傲娇', '犟嘴', '口是心非', '别扭', '倔强', '才不是', '死鸭子嘴硬', '不服'],
+    cue: ['鼓脸', '扭头', '撇嘴', '抱胸', '哼哼'],
+    conflicts: /(?:大哭|泪奔|流泪|哭泣|(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|欢呼|大笑|鄙视|嫌弃|翻白眼|困倦|装睡|憨笑)/,
+  },
+  傲娇: {
+    core: ['嘴硬', '别扭', '口是心非', '倔强', '才不是', '犟嘴'],
+    cue: ['鼓脸', '扭头', '撇嘴', '脸红', '抱胸', '哼哼'],
+    conflicts: /(?:大哭|泪奔|流泪|哭泣|兴奋|比耶|欢呼|大笑|鄙视|嫌弃|翻白眼|困倦|装睡|憨笑)/,
+  },
+  犟嘴: {
+    core: ['嘴硬', '傲娇', '别扭', '口是心非', '倔强', '不服', '才不是'],
+    cue: ['鼓脸', '扭头', '撇嘴'],
+    conflicts: /(?:大哭|泪奔|流泪|(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|大笑|鄙视|嫌弃|困倦|装睡)/,
+  },
+  心虚: {
+    core: ['移开视线', '眼神躲闪', '眼神飘忽', '吹口哨', '冷汗', '擦汗', '躲闪', '不敢看', '假装没事', '做贼心虚'],
+    cue: ['流汗', '尴尬', '装傻', '溜了'],
+    conflicts: /(?:傲慢|高傲|高冷|趾高气扬|俯视|嚣张|得意洋洋|叉腰|(?<![不没别非])(?:开心|高兴|快乐)|兴奋|比耶|欢呼|大笑|发怒|愤怒|制裁|鄙视|嫌弃)/,
+  },
+  移开视线: {
+    core: ['心虚', '眼神躲闪', '眼神飘忽', '吹口哨', '不敢看', '躲闪', '冷汗'],
+    cue: ['尴尬', '装傻', '流汗'],
+    conflicts: /(?:傲慢|高傲|高冷|趾高气扬|嚣张|得意洋洋|叉腰|(?<![不没别非])(?:开心|高兴)|兴奋|比耶|大笑|发怒|愤怒|鄙视)/,
+  },
+  吹口哨: {
+    core: ['心虚', '移开视线', '眼神躲闪', '假装没事', '冷汗', '不敢看'],
+    cue: ['装傻', '尴尬'],
+    conflicts: /(?:傲慢|高傲|高冷|趾高气扬|嚣张|得意洋洋|大哭|流泪|委屈|发怒|愤怒|鄙视)/,
+  },
+  眼神躲闪: {
+    core: ['心虚', '移开视线', '眼神飘忽', '不敢看', '躲闪', '冷汗', '吹口哨'],
+    cue: ['尴尬', '装傻', '流汗'],
+    conflicts: /(?:傲慢|高傲|高冷|趾高气扬|嚣张|得意洋洋|叉腰|(?<![不没别非])(?:开心|高兴)|兴奋|比耶|大笑|发怒|愤怒|鄙视)/,
+  },
+}
+
+interface ExpandedStickerSemantics {
+  coreSynonyms: string[]
+  cueSynonyms: string[]
+  conflictPatterns: RegExp[]
+}
+
+function expandStickerSemantics(query: string, tokens: string[]): ExpandedStickerSemantics {
+  const core = new Set<string>()
+  const cue = new Set<string>()
+  const conflicts = new Set<RegExp>()
   const checkKeys = [query, ...tokens]
   for (const key of checkKeys) {
-    for (const [k, vals] of Object.entries(STICKER_HINT_SYNONYMS)) {
+    for (const [k, group] of Object.entries(STICKER_HINT_SYNONYMS)) {
       const matched = k.length === 1
         ? key === k
-        : (key.includes(k) || (key.length >= 2 && k.includes(key)))
+        : (containsTermRespectingNegation(key, k) || (key.length >= 2 && containsTermRespectingNegation(k, key)))
       if (matched) {
-        for (const v of vals) extra.add(v)
+        for (const v of group.core) core.add(v)
+        for (const v of group.cue ?? []) cue.add(v)
+        if (group.conflicts) conflicts.add(group.conflicts)
       }
     }
   }
-  return [...extra]
+  for (const c of core) cue.delete(c)
+  return {
+    coreSynonyms: [...core],
+    cueSynonyms: [...cue],
+    conflictPatterns: [...conflicts],
+  }
 }
 
 const UNSAFE_OR_OFFTOPIC_STICKER_RE = /(?:银帕|银趴|炮友|养胃|做爱|性爱|涩涩|瑟瑟|色情|成人|玉足|痴迷.{0,4}足|触手缠|触手.{0,4}挣扎|被封印.{0,6}右臂|钢笔接受度|玩\s*sm\b|抽烟|香烟|干呕|作呕|找一车面包人|♀♂|亲吻|接吻|流血|死亡|上吊|离世申请)/i
@@ -348,7 +517,7 @@ export function pickStickerCandidate<T extends StickerCandidate>(list: T[], hint
   const query = requireStickerHint(hint).toLowerCase()
   const pool = list.filter(item => (item.url || item.localPath) && isStickerCandidateSafe(item, blockedIds))
   const tokens = query.split(/[\s,，、/|+]+/).filter(token => token.length >= 2)
-  const synonyms = expandStickerSynonyms(query, tokens)
+  const { coreSynonyms, cueSynonyms, conflictPatterns } = expandStickerSemantics(query, tokens)
   const grams = cjkBigrams(query)
 
   let bestScore = 0
@@ -356,19 +525,39 @@ export function pickStickerCandidate<T extends StickerCandidate>(list: T[], hint
   for (const item of pool) {
     const desc = item.desc.toLowerCase()
     let score = 0
-    if (query.length >= 2 && (desc.includes(query) || query.includes(desc))) score += 100
+    const directHit = query.length >= 2 && (containsTermRespectingNegation(desc, query) || containsTermRespectingNegation(query, desc))
+    if (directHit) {
+      score += 100
+    }
     else if (query.length === 1) {
       const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       if (new RegExp(`(?:^|[，,、。；;：:\\s（(])${escaped}(?:$|[，,、。；;：:\\s）)])`).test(desc)) score += 20
     }
+    let tokenHits = 0
     for (const token of tokens) {
-      if (desc.includes(token)) score += 10
+      if (containsTermRespectingNegation(desc, token)) {
+        score += 10
+        tokenHits += 1
+      }
     }
-    for (const syn of synonyms) {
-      if (desc.includes(syn)) score += 5
+    for (const syn of coreSynonyms) {
+      if (containsTermRespectingNegation(desc, syn)) score += 6
+    }
+    for (const syn of cueSynonyms) {
+      // A pose like folded arms alone cannot distinguish pride from resignation.
+      if (containsTermRespectingNegation(desc, syn)) score += conflictPatterns.length ? 2 : 4
     }
     for (const gram of grams) {
-      if (desc.includes(gram)) score += 2
+      if (containsTermRespectingNegation(desc, gram)) score += 2
+    }
+    // Penalize incompatible opposite-mood candidates unless the query literally requested that candidate.
+    if (score > 0 && !directHit && tokenHits === 0 && conflictPatterns.length > 0) {
+      let conflictCount = 0
+      for (const re of conflictPatterns) {
+        const m = desc.match(re)
+        if (m && !query.includes(m[0])) conflictCount += 1
+      }
+      if (conflictCount > 0) score -= conflictCount * 8
     }
     if (score > 0) {
       scored.push({ item, score })
@@ -413,12 +602,19 @@ export function extractInlineStickerTags(rawText: string, maxTags = 1): { text: 
 }
 
 const BROAD_MOOD_FALLBACKS: Array<{ re: RegExp, fallback: string }> = [
+  { re: /(?:心虚|移开视线|眼神躲闪|眼神飘忽|吹口哨|不敢看|假装没事|被拆穿|做贼心虚)/i, fallback: '心虚 移开视线 吹口哨 冷汗' },
+  { re: /(?:嘴硬|傲娇|犟嘴|口是心非|死鸭子嘴硬|才不是|别扭|倔强|不服气)/i, fallback: '嘴硬 傲娇 别扭 犟嘴' },
+  { re: /(?:暗爽|窃喜|憋笑|偷笑|暗喜|偷着乐|偷乐|捂嘴笑|抿嘴笑|暗自得意)/i, fallback: '暗爽 偷笑 窃喜 憋笑' },
+  { re: /(?:高傲|傲慢|高冷|趾高气扬|不可一世|俯视|居高临下|女王范|冷哼)/i, fallback: '高傲 傲慢 高冷 冷哼' },
+  { re: /(?:不屑|鄙视|嫌弃|翻?白眼|轻蔑|蔑视|嗤笑|冷笑|懒得理)/i, fallback: '不屑 鄙视 嫌弃 白眼 斜眼' },
+  { re: /(?:得意|嘚瑟|神气|嚣张|沾沾自喜|洋洋得意|叉腰|我最美|骄傲)/i, fallback: '得意 神气 叉腰 骄傲' },
+  { re: /(?:不开心|不高兴|闷闷不乐|失落)/i, fallback: '不开心 委屈 鼓脸 撇嘴' },
   { re: /(?:吃瓜|围观|看戏|八卦|嗑)/i, fallback: '围观 吃瓜 看戏' },
   { re: /(?:摸鱼|开摆|摆烂|躺平|累|困|睡)/i, fallback: '开摆 装睡 困倦' },
   { re: /(?:CPU|卡住|烧|打结|懵|疑惑|问号)/i, fallback: 'CPU 装傻 怎么会这样' },
   { re: /(?:委屈|难过|哭|呜|惨|心疼|流泪)/i, fallback: '委屈 害羞 流泪' },
   { re: /(?:贴贴|抱抱|撒娇|比心|亲昵|喜欢|蹭)/i, fallback: '贴贴 撒娇 比心' },
-  { re: /(?:哈哈|好耶|开心|笑死|兴奋|快乐|棒|赞)/i, fallback: '开心 吐舌 卖萌 点赞' },
+  { re: /(?:哈哈|好耶|(?<![不没别非])(?:开心|高兴|快乐)|笑死|兴奋|棒|赞)/i, fallback: '开心 吐舌 卖萌 点赞' },
   { re: /(?:无语|叹气|吐槽|离谱|doge|斜眼)/i, fallback: '不屑 装傻 调侃' },
   { re: /(?:惊|吓|怎么会|离谱|离大谱)/i, fallback: '怎么会这样 慌张' },
   { re: /(?:鱼|鲸鱼|大肥鱼|肥鱼|本鱼)/i, fallback: '鲸鱼 大肥鱼 可爱' },
@@ -449,13 +645,20 @@ export function pickStickerCandidateResilient<T extends StickerCandidate>(list: 
 /** Infer an expressive sticker search query from outgoing reply mood / yellow-face cues, or null for dry neutral replies. */
 export function inferCompanionStickerHint(replyText: string, incomingText = ''): string | null {
   const reply = String(replyText ?? '').trim()
-  if (!reply || /^\s*\[语音\]/.test(reply)) return null
+  if (!reply || /^\s*\[语音\]/.test(reply) || isTechnicalTroubleshootingText(reply)) return null
 
   const rules: Array<{ re: RegExp, hint: string }> = [
     { re: /\[吃瓜\]|吃瓜|围观|看戏|嗑|确实|有瓜/, hint: '围观 吃瓜' },
     { re: /\[摸鱼\]|摸鱼|开摆|摆烂|摆了|躺平|不想动|困了|累了|睡了/, hint: '开摆 装睡 趴' },
     { re: /CPU|cpu|烧了|打结|脑子.*卡|宕机|懵了|问号/, hint: 'CPU 装傻 怎么会这样' },
     { re: /🥺|\[委屈\]|委屈|欺负|好惨|心疼|呜呜|羡慕|哭了/, hint: '委屈 害羞 流泪' },
+    { re: /\[冷汗\]|\[擦汗\]|\[尴尬\]|心虚|移开视线|吹口哨|眼神躲闪|眼神飘忽|不敢看|假装没事|不是我干的|没偷看|别看我/, hint: '心虚 移开视线 吹口哨 冷汗' },
+    { re: /\[左哼哼\]|\[右哼哼\]|\[撇嘴\]|嘴硬|傲娇|才不是|才没有|谁稀罕|我才不|死鸭子嘴硬|口是心非|就不承认|哪有(?:啊|啦|嘛|这回事|[！!~～])/, hint: '嘴硬 傲娇 鼓脸 扭头' },
+    { re: /\[偷笑\]|暗爽|窃喜|憋笑|偷笑|偷着乐|暗喜|捂嘴笑|憋不住笑|心里乐/, hint: '暗爽 偷笑 窃喜 憋笑' },
+    { re: /\[白眼\]|\[鄙视\]|不屑|鄙视|嫌弃|翻白眼|懒得理|嗤笑|就这[？?！!。~～]*$|(?:^|[，,。！!？?\s])切[，,。！!~～]/, hint: '不屑 鄙视 嫌弃 白眼' },
+    { re: /\[傲慢\]|高傲|傲慢|高冷|趾高气扬|居高临下|不可一世|本小姐|冷哼/, hint: '高傲 傲慢 高冷 仰头' },
+    { re: /\[得意\]|\[我最美\]|得意|嘚瑟|神气|嚣张|叉腰|早猜到了|服不服|厉害吧|夸我|我最美|沾沾自喜/, hint: '得意 神气 叉腰 骄傲' },
+    { re: /\[不开心\]|不开心|不高兴|闷闷不乐/, hint: '不开心 委屈 鼓脸' },
     { re: /\[比心\]|\[爱心\]|贴贴|抱抱|撒娇|最喜欢|蹭蹭|乖|好呀|晚安/, hint: '贴贴 撒娇 比心' },
     { re: /🐳|🫧|大肥鱼|本鱼|小鲸鱼|肥鱼|尾巴/, hint: '鲸鱼 大肥鱼 可爱' },
     { re: /\[doge\]|\[斜眼笑\]|笑死|离谱|好家伙|先笑为敬|内测|难绷|逆天|想得美|麻了|吐槽|闹脾气|乐死|乐子|笑不活|绷不住|啊这|真行/, hint: '调侃 装傻 恶搞' },

@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # --------------------------------------------------------------------------- paths
-$AirRoot = 'E:\airi'
+$AirRoot = 'E:\AI\airi'
 $Ws = 'C:\Users\PC\Documents\deepseek-harness\default-workspace'
 $StateDir = Join-Path $AirRoot 'tools\.state'
 $StateFile = Join-Path $StateDir 'lifecycle.json'
@@ -64,10 +64,10 @@ if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir -
 
 $Node = 'C:\Program Files\nodejs\node.exe'
 $Python = 'C:\Users\PC\AppData\Local\Programs\Python\Python310\python.exe'
-$GsPython = 'E:\qqtools\venv310\Scripts\python.exe'
-$CompanionDir = 'E:\airi\apps\companion'
+$GsPython = 'E:\AI\qqtools\venv310\Scripts\python.exe'
+$CompanionDir = 'E:\AI\airi\apps\companion'
 $Electron = Join-Path $CompanionDir 'node_modules\electron\dist\electron.exe'
-$BrainDir = 'E:\airi\apps\stage-tamagotchi\resources\oc-brain'
+$BrainDir = 'E:\AI\airi\apps\stage-tamagotchi\resources\oc-brain'
 $Oc2apiDir = 'C:\tmp\oc2api\opencode2api_v1.5.1_windows_amd64'
 $Wb2apiDir = Join-Path $Ws '_wb\wb2api'
 
@@ -99,7 +99,7 @@ function Write-IntentionalStop {
 }
 
 # Engine pointer --------------------------------------------------------------
-# The @opencode/sdk copy bundled under E:\airi\node_modules is a dangling pnpm path on
+# The @opencode/sdk copy bundled under E:\AI\airi\node_modules is a dangling pnpm path on
 # this machine, so oc-brain dies with ERR_MODULE_NOT_FOUND unless it is pointed at a real
 # checkout. tools\oc-engine.ps1 records the active one in current.txt (line 1 = version,
 # line 2 = path); start-companion.ps1 did the same thing. Empty => let oc-brain decide.
@@ -128,7 +128,7 @@ $Services = @(
     name = 'gsv'; port = 9880; health = $null; keep = $false; blocking = $false
     file = $GsPython
     args = @('api_v2.py', '-a', '127.0.0.1', '-p', '9880', '-c', 'GPT_SoVITS/configs/tts_infer.yaml')
-    cwd = 'E:\qqtools\GPT-SoVITS'; env = @{}
+    cwd = 'E:\AI\qqtools\GPT-SoVITS'; env = @{}
     note = 'GPT-SoVITS api_v2 (tts_infer.yaml is never modified; async warmup)'
   }
   [pscustomobject]@{
@@ -159,7 +159,8 @@ $Services = @(
     name = 'companion'; port = 9223; health = $null; keep = $false; extraPort = 18810
     file = $Electron; args = @('--remote-debugging-port=9223', '.'); cwd = $CompanionDir
     env = @{
-      COMPANION_RENDERER_ROOT = 'E:\airi\apps\stage-tamagotchi\out\bundle\renderer'
+      AIRI_QUIT_RECEIPT = (Join-Path $StateDir 'companion-quit.json')
+      COMPANION_RENDERER_ROOT = 'E:\AI\airi\apps\stage-tamagotchi\out\bundle\renderer'
       COMPANION_VOICE_LAUNCHER = (Join-Path $Ws 'tools\start-voice-supervisor.ps1')
     }
     note = 'Electron shell; it starts headless-server (:18810) itself'
@@ -191,7 +192,7 @@ $Patterns = @{
 # these roots may be reaped; anything under the harness/editor trees is never touched.
 # A process is a candidate when ANY of its paths (exe or script argument) is allowed and
 # NONE of them is denied.
-$AllowRoots = @('E:\airi\', 'E:\qqtools\', 'C:\tmp\oc2api\')
+$AllowRoots = @('E:\AI\airi\', 'E:\AI\qqtools\', 'C:\tmp\oc2api\')
 $AllowExact = @(
   (Join-Path $Ws 'sapi-tts-server.mjs'),
   (Join-Path $Ws 'stt-server.py'),
@@ -496,7 +497,7 @@ function Test-UnderRoot {
   param([string]$Path, [string]$Root)
   if (-not $Path) { return $false }
   if (-not [System.IO.Path]::IsPathRooted($Path)) { return $false }
-  # Normalize so E:\airi\..\airi-evil cannot pass a prefix test.
+  # Normalize so E:\AI\airi\..\airi-evil cannot pass a prefix test.
   try { $Path = [System.IO.Path]::GetFullPath($Path) } catch { return $false }
   try { $Root = [System.IO.Path]::GetFullPath($Root) } catch { return $false }
   if ($Root.EndsWith('\')) { return $Path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) }
@@ -661,7 +662,7 @@ function Get-KeeperPid {
   $st = Read-State
   if ($st -and $st.keeperPid) {
     $p = Get-Process -Id ([int]$st.keeperPid) -ErrorAction SilentlyContinue
-    if ($p) { return [int]$st.keeperPid }
+    if ($p -and $p.ProcessName -eq 'powershell' -and $st.keeperStart -and [Math]::Abs(($p.StartTime - [datetime]$st.keeperStart).TotalSeconds) -lt 5) { return [int]$st.keeperPid }
   }
   # Fallback: look for a powershell running this exact script with -Action run. Matching the
   # bare name found a keeper belonging to another copy of the script (a test copy that was
@@ -976,6 +977,7 @@ function Invoke-KeeperBody {
     Write-Log ('keeper: all services ready (' + $started.Count + ')')
   }
 
+  $companionCrashed = $false
   # Resident loop: hold the job handle. Re-ensure on request, exit on stop request.
   # The health watch probes tts/stt/edge every 15s and restarts a dead one. A per-service
   # ring of restart timestamps enforces the 3-per-10-minutes cap: once the cap is hit the
@@ -1164,8 +1166,12 @@ function Invoke-KeeperBody {
     $compRec = $started | Where-Object { $_.name -eq 'companion' } | Select-Object -First 1
     if ($compRec -and [int]$compRec.pid -gt 0) {
       if (-not (Get-Process -Id ([int]$compRec.pid) -ErrorAction SilentlyContinue)) {
-        Write-Log ('keeper: companion pid ' + $compRec.pid + ' is gone -> explicit quit, stopping everything')
-        Write-IntentionalStop -Source 'tray/quit (companion gone)'
+        if (Test-QuitReceipt $compRec.pid $state.keeperStart) {
+          Write-IntentionalStop -Source 'companion will-quit'
+        } else {
+          $companionCrashed = $true
+          Write-Log ('keeper: companion disappeared without a quit receipt pid=' + $compRec.pid)
+        }
         break
       }
     }
@@ -1205,7 +1211,7 @@ function Invoke-KeeperBody {
   }
   Reap-PortTree -Port 18810 -Why 'headless-server survived companion will-quit'
 
-  $state.status = 'stopped'
+  $state.status = if ($companionCrashed) { 'crashed' } else { 'stopped' }
   Save-State $state
   [AiriJob]::CloseHandle($Script:JobHandle) | Out-Null
   $Script:JobHandle = [IntPtr]::Zero
@@ -1214,6 +1220,7 @@ function Invoke-KeeperBody {
 }
 
 function Invoke-RaiseCompanion {
+  if ($env:AIRI_BACKGROUND_RECOVERY -eq '1') { return }
   if (-not (Test-Path -LiteralPath $Electron)) { return }
   if ((Get-PortOwner -Port 9223) -le 0) { return }
   $savedElectron = [Environment]::GetEnvironmentVariable('ELECTRON_RUN_AS_NODE', 'Process')
@@ -1232,6 +1239,7 @@ function Invoke-RaiseCompanion {
 
 function Show-StartNotification {
   param([string]$Title, [string]$Body)
+  if ($env:AIRI_BACKGROUND_RECOVERY -eq '1') { return }
   try {
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
@@ -1248,7 +1256,7 @@ function Show-StartNotification {
 }
 
 function Start-AiriKeeper {
-  Remove-Item $StopReq -Force -ErrorAction SilentlyContinue
+  if ($env:AIRI_BACKGROUND_RECOVERY -eq '1' -and (!(Test-RecoveryLease) -or (Get-KeeperPid) -gt 0)) { throw 'Recovery cancelled' }
   Remove-Item $EnsureReq -Force -ErrorAction SilentlyContinue
   # Start-Process (not Win32_Process.Create) is the spawn that works from this host: the
   # CIM variant produced a keeper that died before its first log line. The child is a
@@ -1268,12 +1276,17 @@ function Start-AiriKeeper {
 
 # --------------------------------------------------------------------------- actions
 function Invoke-Start {
+  param([switch]$Recovery)
   $hadStopMarker = (Test-Path $StopReq) -or (Test-Path $StopIntent)
-  # A stop that died halfway can leave stop.req behind; a start is a fresh intent.
-  Remove-Item $StopReq -Force -ErrorAction SilentlyContinue
-  # A start also cancels the "the user wanted it down" marker, otherwise the watchdog would
-  # keep skipping the next time the stack really does die.
-  Remove-Item $StopIntent -Force -ErrorAction SilentlyContinue
+  if ($Recovery) {
+    if (!(Test-RecoveryLease) -or (Get-KeeperPid) -gt 0) { return 0 }
+    $env:AIRI_BACKGROUND_RECOVERY = '1'
+  } else {
+    $env:AIRI_BACKGROUND_RECOVERY = $null
+    Remove-Item $StopReq -Force -ErrorAction SilentlyContinue
+    Remove-Item $StopIntent -Force -ErrorAction SilentlyContinue
+    Set-RecoveryLease
+  }
   # The legacy detached supervisor restarts stt/edge on its own 15s tick. It must not
   # be alive while we own those ports, or two owners fight over the same services.
   $stray = @(Get-PidsByPattern -Pattern $Patterns['supervisor'])
@@ -1286,6 +1299,7 @@ function Invoke-Start {
   $callerDesktop = Get-CurrentDesktopName
   $compSpec = $Services | Where-Object { $_.name -eq 'companion' } | Select-Object -First 1
   $keeperPid = Get-KeeperPid
+  if ($Recovery -and $keeperPid -gt 0) { return 0 }
   $companionWasReady = ($compSpec -and (Test-SpecReady -Spec $compSpec))
 
   # If the user clicked the shortcut while the previous keeper is already shutting down,
@@ -1362,7 +1376,7 @@ function Invoke-Start {
       else {
         $stNow = Read-State
         $wasShutdown = ($stNow -and ($stNow.status -eq 'stopping' -or $stNow.status -eq 'stopped'))
-        if ((-not $didRespawnAfterShutdown) -and ((-not $spawnedByUs) -or $wasShutdown -or $hadStopMarker)) {
+        if (!$Recovery -and (-not $didRespawnAfterShutdown) -and ((-not $spawnedByUs) -or $wasShutdown -or $hadStopMarker)) {
           Write-Log ('start: previous keeper pid ' + $expectedKeeperPid + ' finished exiting - spawning a fresh keeper')
           Start-Sleep -Milliseconds 500
           Remove-Item $StateFile -Force -ErrorAction SilentlyContinue
@@ -1605,7 +1619,7 @@ function Show-Ledger {
 # --------------------------------------------------------------------------- watchdog
 # One pass per invocation: Task Scheduler runs this every minute. The rules, in order:
 #   1. an intentional-stop marker means the user closed the stack - never resurrect it
-#      (the marker expires after 30 minutes so a stale file cannot pin the stack down);
+#      (the marker lasts until an explicit start or reset);
 #   2. a dead stack is "no keeper AND no owned port". Either one alive means the keeper is
 #      still in charge, and a single service dying is the health watch's job, not ours;
 #   3. three failed starts in a row -> 10 minutes of silence, recorded in watchdog.degraded.
@@ -1618,6 +1632,88 @@ function Invoke-Schtasks {
   try { & schtasks.exe @ArgList > $null 2>&1; return $LASTEXITCODE }
   catch { return 1 }
   finally { $ErrorActionPreference = $prev }
+}
+
+# A recovery lease belongs to one desktop session. It does not enable login startup.
+function Get-DesktopStamp {
+  $sessionId = (Get-Process -Id $PID).SessionId
+  $shell = Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId } | Sort-Object StartTime | Select-Object -First 1
+  if (!$shell) { return '' }
+  return "$sessionId/$($shell.Id)/$($shell.StartTime.ToUniversalTime().Ticks)"
+}
+function Set-RecoveryLease {
+  $stamp = Get-DesktopStamp
+  if (!$stamp) { return }
+  Set-Content -LiteralPath (Join-Path $StateDir 'desktop.lease') -Value $stamp -Encoding Ascii
+}
+function Test-RecoveryLease {
+  if ((Test-Path $StopIntent) -or (Test-Path $StopReq)) { return $false }
+  $file = Join-Path $StateDir 'desktop.lease'
+  if (!(Test-Path $file)) { return $false }
+  $stamp = Get-DesktopStamp
+  return ($stamp -and $stamp -eq (Get-Content -LiteralPath $file -TotalCount 1))
+}
+function Test-RecoveryBudget {
+  $path = Join-Path $StateDir 'recovery-attempts.json'
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  $recent = @()
+  if (Test-Path $path) {
+    $recent = @((Get-Content $path -Raw | ConvertFrom-Json) | Where-Object { [long]$_ -gt $now - 600 })
+  }
+  if ($recent.Count -ge 3) { return $false }
+  ConvertTo-Json -InputObject @($recent + $now) -Compress | Set-Content -LiteralPath $path -Encoding Ascii
+  return $true
+}
+function Watch-KeeperExit {
+  param([int]$KeeperId)
+  try {
+    $proc = Get-Process -Id $KeeperId -ErrorAction Stop
+    $null = $proc.Handle
+    $created = $proc.StartTime.ToString('o')
+    $file = Join-Path $StateDir 'watch-owner.txt'
+    if (!(Test-Path $file) -or (Get-Content $file -Raw).Trim() -ne "$KeeperId/$created") {
+      $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$KeeperId").ParentProcessId
+      Write-WatchLog "watching pid=$KeeperId created=$created parent=$parentId session=$($proc.SessionId)"
+      Set-Content $file "$KeeperId/$created" -Encoding Ascii
+    }
+    if ($proc.WaitForExit(55000)) {
+      Write-WatchLog ("keeper exited pid=$KeeperId created=$created exit=$($proc.ExitCode) time=$($proc.ExitTime.ToString('o'))")
+      return $true
+    }
+    return $false
+  } catch {
+    Write-WatchLog ('keeper monitor: ' + $_.Exception.Message)
+    return $true
+  }
+}
+function Invoke-SessionWatch {
+  if (!(Test-RecoveryLease)) { return 0 }
+  $gate = New-Object System.Threading.Mutex($false, 'Local\AiriSessionRecovery')
+  $held = $false
+  try {
+    try { $held = $gate.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+    if (!$held) { return 0 }
+    $keeper = Get-KeeperPid
+    if ($keeper -gt 0) {
+      if (!(Watch-KeeperExit $keeper)) { return 0 }
+      Start-Sleep -Seconds 3
+    }
+    if (!(Test-RecoveryLease) -or (Get-KeeperPid) -gt 0) { return 0 }
+    $ledger = Read-State
+    if ($ledger -and $ledger.status -in @('stopping','stopped')) { return 0 }
+    return (Invoke-Watchdog -Enable 'true')
+  } finally {
+    if ($held) { $gate.ReleaseMutex() }
+    $gate.Dispose()
+  }
+}
+
+function Test-QuitReceipt {
+  param([int]$CompanionPid, [datetime]$Since)
+  try {
+    $r = Get-Content (Join-Path $StateDir 'companion-quit.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    return ([int]$r.pid -eq $CompanionPid -and [DateTimeOffset]::FromUnixTimeMilliseconds([long]$r.at).UtcDateTime -ge $Since.ToUniversalTime())
+  } catch { return $false }
 }
 
 function Invoke-Watchdog {
@@ -1702,9 +1798,11 @@ function Invoke-Watchdog {
     return 1
   }
 
-  Write-WatchLog 'stack is dead (no keeper, no owned port) - starting'
+  if (!(Test-RecoveryLease) -or (Get-KeeperPid) -gt 0) { return 0 }
+  if (!(Test-RecoveryBudget)) { Write-WatchLog 'Recovery capped at three starts in ten minutes'; return 1 }
+  Write-WatchLog 'keeper missing, starting in background'
   $rc = 1
-  try { $rc = Invoke-Start } catch { Write-WatchLog ('start threw: ' + $_.Exception.Message) }
+  try { $rc = Invoke-Start -Recovery } catch { Write-WatchLog ('start threw: ' + $_.Exception.Message) }
   if ($rc -eq 0) {
     Remove-Item $WatchState -Force -ErrorAction SilentlyContinue
     Remove-Item $WatchDegraded -Force -ErrorAction SilentlyContinue
@@ -1735,6 +1833,8 @@ switch ($Action) {
     $rc2 = Invoke-Start
     exit ([Math]::Max($rc, $rc2))
   }
-  'watchdog' { exit (Invoke-Watchdog -Enable $Enable -ClearIntent:$ClearIntent) }
+  'watchdog' {
+    if (!$ClearIntent -and $Enable -in @('true','1','yes','$true')) { exit (Invoke-SessionWatch) }
+    exit (Invoke-Watchdog -Enable $Enable -ClearIntent:$ClearIntent) }
   default { Show-Ledger; exit 0 }
 }

@@ -30,7 +30,7 @@ export const CHANNEL_POLICIES = {
     label: 'QQ 聊天',
     worldBudgetTokens: 1300,
     scanDepth: 8,
-    maxOutputHint: '像聪明软萌、元气又带点小傲娇的熟人群友那样发 QQ（对 `·主人` 更偏心黏人撒娇，对群友俏皮可爱还会真诚夸夸）：闲聊多用软乎乎口语、适量波浪号与至多 1~2 个 emoji/颜文字，允许只扔半句可爱反应或分两气泡连发；正经讨论原理/行情或深聊时再用 3~6 句讲透。',
+    maxOutputHint: 'QQ 群聊像有主见的熟人，偶尔小高傲，接具体细节，不硬夸。可以只回半句，有转折再分两条。对主人更偏心，私聊可以黏人撒娇。正事直接讲清，难过时收起玩笑。',
     includeExamples: true,
     outputPlacements: ['output', 'display'],
     ttsPlacements: ['tts'],

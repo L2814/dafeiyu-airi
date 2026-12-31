@@ -512,7 +512,7 @@
   - `C:\tmp\airi-qq-onebot\config.json`（只改 `proactive` 段；备份 `config.json.bak-proactive-events`）
 - **改动内容**：
   1. **事件存储**（`qq-proactive-events.ts`，273 行）：持久化到 `C:\tmp\airi-qq-context\qq-proactive-events.json`；字段 id、convoKey、text、dueAt、expiresAt（默认 due+24h）、status（pending/done/cancelled/expired）、attempts、nextAttemptAt、createdAt；纯函数 add/load/save/due/list/cancel/expire/markProactiveEventDone/recordProactiveEventAttempt，坏 JSON 与脏行降级为空列表，写盘用临时文件 + rename。
-  2. **配置**：`ProactiveConfig` 新增可选 `eventsEnabled`、`eventCooldownMs`、`eventRetryMs`、`eventMaxAttempts`、`eventTtlMs`（`qq-onebot.ts:397` 附近）；`DEFAULT_CONFIG.proactive` 默认 `eventsEnabled=true, eventCooldownMs=10min, eventRetryMs=30min, eventMaxAttempts=3, eventTtlMs=24h`（:495）；`mergeProactiveConfig` 夹取（:523）；config 的 `proactive` 段显式写入 `eventsEnabled:true, eventCooldownMs:600000, eventRetryMs:1800000, eventMaxAttempts:3, eventTtlMs:200000006`。
+  2. **配置**：`ProactiveConfig` 新增可选 `eventsEnabled`、`eventCooldownMs`、`eventRetryMs`、`eventMaxAttempts`、`eventTtlMs`（`qq-onebot.ts:397` 附近）；`DEFAULT_CONFIG.proactive` 默认 `eventsEnabled=true, eventCooldownMs=10min, eventRetryMs=30min, eventMaxAttempts=3, eventTtlMs=24h`（:495）；`mergeProactiveConfig` 夹取（:523）；config 的 `proactive` 段显式写入 `eventsEnabled:true, eventCooldownMs:600000, eventRetryMs:1800000, eventMaxAttempts:3, eventTtlMs:86400000`。
   3. **模型工具**：新增 `qq_note_event`（text、dueAt，可选 expiresAt）、`qq_list_events`、`qq_cancel_event`（TOOLS 定义 :1633-1672，dispatch 在 `qq-tool-dispatch.ts`，风险表 `qq-onebot.ts:6859-6861`，群权限校验 :6959）；`QQ_RULES` 增加「对方提到将来的事就直接记一条」的指令（:203）；`qq-tool-catalog.ts` 内核工具与关键词别名同步。
   4. **tick**：新增 `proactiveEventsTick`（`qq-onebot.ts:3271`），在 `proactiveTick` 开头调用（:3364）；到点事件只在白名单群与自己私聊/已配私聊目标触发（`proactiveEventTargets` :3010），受 eventsEnabled、quiet hours、`/stop` 静音、processing/timer、rateOk、`eventCooldownMs` 短冷却约束；走 `processBatch(convo, true, false, false, event)`，不占用普通主动的日配额；发出后 `settleProactiveEventTurn`（:3237）标 done，静默/失败则 attempts+1 并顺延，到上限标 expired。
   5. **事件 prompt**：`proactivePromptFor(convoType, eventText?)`（:2982）在带事件时选用 `proactiveEventPrivateRules` / `proactiveEventGroupRules`（:2988/:2998），把事件 text 与「到点自然提一句」写进提示；不带事件时私聊/群保持原 `PROACTIVE_PRIVATE_RULES` / `PROACTIVE_RULES`。
@@ -566,7 +566,7 @@
   3. **`proactiveTick`**：群循环改用 gate + 概率门；新增私聊循环（受 `cfg.enable`、`quietAll`、`inQuietHours`、`isUnsolicitedNightQuiet`、`identityOk` 约束），目标为 `[ownerId, ...privateTargets]` 去重，缺会话用 `getConvo('private', uid)` 创建，跳过 processing/timer、bot-spoke-last、未到期、日上限、未 idle、限流；触发时计数 +1、`noteBotSpoke`、`logExchange({ event: 'proactive-private-start' })`、`wakeDirected=false`、`wakeTriggers={proactive:true}`、`processBatch(convo, true)`，不触碰 `pendingEngineerBlock`。（注：本条“触发时计数 +1、noteBotSpoke”与“不触碰 pendingEngineerBlock”的表述已被 2026-12-24 21:16 修正条取代：配额/lastBotTs 改为 processBatch 实际发出后结算，engineer block 用私有提示槽隔离。）
   4. **私聊主动 prompt**：新增 `PROACTIVE_PRIVATE_RULES`（口语短句 10-40 字、先用 `qq_search_history`/`qq_recent_history`/`qq_recall_memory` 找旧话题或事件、可 `qq_stay_silent`、不汇报工作不空泛问候），`proactivePromptFor(convo.type)` 在 `buildQqBatchPrompt` 选择；群仍用 `PROACTIVE_RULES`。私聊 proactive 不经过 group auto-reply gate 与 Track 1，没有强制回复规则压掉 `qq_stay_silent`。
   5. **SELFTEST**：`selftest-proactive.txt` 保留纯数字群号语义，新增 `private:<uid>` 触发私聊 proactive。
-  6. **config.json**：群 `enabled=true, minIdleMs=1800000, minGapMs=2700000, maxGapMs=5400000, perDayCap=3, probability=0.4`；私聊 `privateEnabled=true, privateTargets=[], privateMinIdleMs=3600000, privateMinGapMs=7200000, privateMaxGapMs=200000003, privatePerDayCap=2, privateProbability=1`。其它字段与键顺序未动。
+  6. **config.json**：群 `enabled=true, minIdleMs=1800000, minGapMs=2700000, maxGapMs=5400000, perDayCap=3, probability=0.4`；私聊 `privateEnabled=true, privateTargets=[], privateMinIdleMs=3600000, privateMinGapMs=7200000, privateMaxGapMs=14400000, privatePerDayCap=2, privateProbability=1`。其它字段与键顺序未动。
 - **验证结果**：
   - 新增 `qq-proactive.test.ts`：**13 tests passed**（配置默认/目标过滤/key 隔离/idle/perDayCap/bot-spoke-last/限流/概率 0 与失败顺延/quiet hours/私聊 prompt 选择/服务级 privateEnabled=false 不发、true 发主人、只发 owner+targets）。
   - companion qq 全量：`node node_modules/vitest/vitest.mjs run --config C:\tmp\airi-qq-onebot\vitest.companion.config.mjs` → **8 files / 96 tests passed**（原 7 files / 83 tests 无回归）。
@@ -1054,3 +1054,8 @@
   - `E:\airi\apps\stage-tamagotchi\out\`：重新构建。
 - **验证结果**：vitest node 项目 2 文件 35 tests 全过（直接 node 调 vitest，未用 pnpm）；vue-tsc 改动文件 0 错误（全仓 5232 个既存错误）；`electron-vite build` ✓ built in 55.30s；18810/18800 `GET /models/_sdk/mediapipe/vision_bundle.mjs` 200、`wasm/vision_wasm_internal.wasm` 200 `application/wasm`、`face_landmarker.task` 200，`..%2f` 403。构建前已加载的 Electron 页面仍在跑 00:45 旧 bundle（未 reload），磁盘 01:11 新构建待重启/刷新后生效；真机摄像头眼动可视化本次未复核。
 - **备注**：未运行 pnpm；未改 tsconfig；未碰 currentFilter；`node_modules/.ignored` 中被 pnpm 移走的 7 个包已恢复原位。
+
+## [2026-12-29 16:14] Codex + Antigravity + DSH 群聊社交候选版
+
+- companion/src/main/qq 下 qq-social、qq-group-turn、qq-onebot、qq-tool-dispatch、qq-face-metadata 及对应测试和 qq-entry-e2e，headless-server/src/agent-core/prompt-compiler.mjs。统一群聊口吻，支持两段短回复、情绪选图、按群和发言人提取话题线索，送达后联动桌面。Anti 负责选图初版，DSH 负责离线样本。无线上重启或群内测试。
+- 迁移环境隔离副本执行 vitest run apps/companion/src/main/qq prompt-orchestration.test，204 项通过。tsc --noEmit --strictNullChecks 定向检查通过。esbuild 主进程候选与 node --check 通过。pnpm lint 未完成。30 条本地规则回放未调用真实模型。

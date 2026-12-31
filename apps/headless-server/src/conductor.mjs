@@ -1,3 +1,4 @@
+import { sdkOutcome, checkToolOutcome, readBusReceipt } from './agent-core/outcome.mjs'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { appendTeamMessage } from './builtin-mcp.mjs'
@@ -158,20 +159,7 @@ async function callExternalBusMcp(url, toolName, args) {
   if (!res.ok)
     throw new Error(`MCP HTTP ${res.status}: ${rawText.slice(0, 200)}`)
 
-  let rpc = null
-  if (rawText.trim().startsWith('data:')) {
-    const line = rawText.split(/\r?\n/).find(l => l.trim().startsWith('data:'))
-    if (line) {
-      try { rpc = JSON.parse(line.replace(/^data:\s*/, '').trim()) } catch {}
-    }
-  }
-  else {
-    try { rpc = JSON.parse(rawText) } catch {}
-  }
-  const textPayload = rpc?.result?.content?.[0]?.text
-  if (typeof textPayload === 'string') {
-    try { return JSON.parse(textPayload) } catch { return { raw: textPayload } }
-  }
+  return readBusReceipt(rawText)
   return rpc?.result ?? { raw: rawText }
 }
 
@@ -351,7 +339,7 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
       const key = String(d.id || d.callID || d.part?.callID || '')
       const tName = String(d.toolName || d.tool || d.name || toolKeys.get(key) || 'tool')
       const existing = worker.tools.findLast(t => (key && t.id === key) || (t.name === tName && t.status === 'running'))
-      const nextStatus = ev.type === 'session.tool.success' ? 'done' : 'error'
+      const nextStatus = sdkOutcome({ type: ev.type, data: d }, tName)
       const summary = String(d.error || d.output || d.content || '').slice(0, 240)
       if (existing) {
         existing.status = nextStatus
@@ -419,6 +407,7 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
     persist()
     emitWorkerEvent('conductor.worker.update', { worker: publicWorkerSnapshot(worker) })
 
+    const firstTool = worker.tools.length
     const beforeList = await oc.message.list({ sessionID: worker.sessionId }).catch(() => ({ data: [] }))
     const knownMsgIds = new Set((beforeList?.data || []).map(m => String(m?.info?.id || m?.id || '')).filter(Boolean))
     await oc.sessions.prompt({ sessionID: worker.sessionId, text: promptText })
@@ -437,6 +426,11 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
     }
     if (execRes && !execRes.ok) {
       finishWorker(worker, 'failed', execRes.error || '执行失败')
+      return
+    }
+    const currentTools = worker.tools.slice(firstTool)
+    if (currentTools.some(t => t.status !== 'done')) {
+      finishWorker(worker, 'failed', 'A tool failed or has no confirmed result. Check the output before retrying.')
       return
     }
     finishWorker(worker, 'completed')
@@ -471,6 +465,7 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
       }))
 
     try {
+      const unresolved = new Set()
       for (let step = 0; step < 10; step++) {
         if (controller.signal.aborted || worker.status === 'aborted') {
           if (worker.status !== 'aborted') finishWorker(worker, 'aborted', '已中止')
@@ -498,44 +493,47 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
         if (!msg) throw new Error('Worker LLM 返回空消息')
         const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
 
-        if (msg.content && toolCalls.length === 0) {
+        if (toolCalls.length === 0) {
+          if (!String(msg.content ?? '').trim() || data.choices[0].finish_reason === 'length')
+            throw new Error('Worker returned an empty or truncated answer')
           worker._history.push({ role: 'assistant', content: String(msg.content) })
           appendOutput(worker, String(msg.content))
+          if (unresolved.size) throw new Error('Unverified tool calls: ' + unresolved.size)
           finishWorker(worker, 'completed')
           return
         }
 
         worker._history.push({ role: 'assistant', content: msg.content || null, tool_calls: toolCalls })
         if (msg.content) appendOutput(worker, `${msg.content}\n`)
-        if (toolCalls.length === 0) {
-          finishWorker(worker, 'completed')
-          return
-        }
 
         for (const tc of toolCalls) {
           const fnName = tc.function?.name || 'unknown'
           let fnArgs = {}
-          try { fnArgs = JSON.parse(tc.function?.arguments || '{}') } catch {}
           const toolRec = { id: tc.id || `t-${Date.now()}`, name: fnName, status: 'running' }
           worker.tools.push(toolRec)
           emitWorkerEvent('conductor.worker.tool', { workerId: worker.id, tool: toolRec })
           let resultText = ''
           try {
-            const out = await mcpHandler.callTool(fnName, fnArgs)
+            fnArgs = JSON.parse(tc.function?.arguments || '{}')
+            if (!fnArgs || typeof fnArgs !== 'object' || Array.isArray(fnArgs)) throw new Error('Invalid arguments')
+            if (!openaiTools.some(t => t.function.name === fnName)) throw new Error('Unavailable tool')
+            const out = checkToolOutcome(fnName, await mcpHandler.callTool(fnName, fnArgs))
+            unresolved.delete(fnName + ':' + JSON.stringify(fnArgs))
             resultText = JSON.stringify(out)
             toolRec.status = 'done'
             toolRec.summary = resultText.slice(0, 200)
           }
           catch (err) {
+            unresolved.add(fnName + ':' + JSON.stringify(fnArgs))
             toolRec.status = 'error'
-            resultText = err instanceof Error ? err.message : String(err)
+            resultText = JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })
             toolRec.summary = resultText.slice(0, 200)
           }
           emitWorkerEvent('conductor.worker.tool', { workerId: worker.id, tool: toolRec })
           worker._history.push({ role: 'tool', tool_call_id: tc.id, content: resultText })
         }
       }
-      finishWorker(worker, 'completed')
+      throw new Error('Worker reached the tool round limit without a final answer')
     }
     catch (err) {
       if (controller.signal.aborted || worker.status === 'aborted') {
@@ -573,7 +571,8 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
         const list = Array.isArray(res?.messages) ? res.messages : (Array.isArray(res) ? res : [])
         for (const m of list) {
           const mid = Number(m?.id || 0)
-          if (mid > lastSeenId) lastSeenId = mid
+          if (!Number.isSafeInteger(mid) || mid <= lastSeenId) continue
+          lastSeenId = mid
           const body = String(m?.message || '')
           const ctx = String(m?.context || '')
           const from = String(m?.from || '')
@@ -582,12 +581,11 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
           if (!matchesTask) continue
 
           appendOutput(worker, `\n[DSH #${mid} · ${from}] ${body}`)
-          const isTerminal = /\[(?:DONE|RESULT|FAILED|PASS|VERDICT)\]/i.test(body)
-            || /结论|完成|已修好|已验证|失败|打回/.test(body.slice(0, 60))
+          const isFail = /\[(?:failed|fail|error|blocked)\]|\[verdict\]\s*(?:fail|error|blocked)\b|任务失败|打回|^失败/imu.test(body)
+          const isTerminal = isFail || /\[(?:DONE|RESULT|PASS|VERDICT)\]|已修好|已验证|任务已完成/i.test(body)
           if (isTerminal) {
             clearInterval(timer)
             dshTimers.delete(worker.id)
-            const isFail = /\[FAILED\]|打回/.test(body)
             finishWorker(worker, isFail ? 'failed' : 'completed')
             return
           }
@@ -723,17 +721,18 @@ export function createConductorManager(cfg, { engine, mcpHandler, broadcast }) {
     if (w.track === 'dsh-bus') {
       const busUrl = cfg.externalCommUrl || 'http://127.0.0.1:18795/mcp'
       const tag = w.dshTaskId || `TASK:${w.id}`
-      await callExternalBusMcp(busUrl, 'comm_send', {
+      const sent = await callExternalBusMcp(busUrl, 'comm_send', {
         from: 'airi',
         to: w.target || 'lead',
         category: 'task-followup',
         message: `[${tag}] [FOLLOWUP] ${msg}`,
         context: `workerId=${w.id}`,
       })
+      if (!Number.isSafeInteger(Number(sent?.id)) || Number(sent.id) <= 0) throw new Error('Follow-up receipt missing')
       w.status = 'running'
       persist()
       emitWorkerEvent('conductor.worker.update', { worker: publicWorkerSnapshot(w) })
-      startDshBusPolling(w)
+      startDshBusPolling(w, Number(sent.id))
       return publicWorkerSnapshot(w)
     }
 
